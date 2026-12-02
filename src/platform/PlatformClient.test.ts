@@ -98,5 +98,18 @@ describe("PlatformClient", () => {
     await expect(client.downloadWikiDocument(2)).rejects.toThrow("HTML");
     await expect(client.downloadWikiDocument(3)).rejects.toThrow("体积");
   });
+  it("shares a refresh across concurrent windows and preserves credentials on network failure", async () => {
+    const secrets = new MemorySecrets();
+    secrets.values.set("yantuOpenCode.refreshToken", "refresh");
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(response({ accessToken: "access", refreshToken: "renewed" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new PlatformClient({ apiBaseUrl: () => "http://localhost/api/v1", secrets });
+    await expect(client.restore()).rejects.toThrow("offline");
+    expect(secrets.values.get("yantuOpenCode.refreshToken")).toBe("refresh");
+    await expect(Promise.all([client.restore(), client.restore()])).resolves.toEqual([true, true]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(secrets.values.get("yantuOpenCode.refreshToken")).toBe("renewed");
+  });
 });
 function response(body: unknown, status = 200): Response { return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } }); }

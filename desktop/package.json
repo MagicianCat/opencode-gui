@@ -1,0 +1,20 @@
+{
+  "name": "yantu-assistant-opencode-desktop",
+  "version": "0.6.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "scripts": {
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.4.3",
+    "effect": "4.1.0",
+    "electron": "44.9.1",
+    "solid-js": "1.9.19",
+    "vite": "7.3.5",
+    "vite-plugin-solid": "2.11.12"
+  }
+}

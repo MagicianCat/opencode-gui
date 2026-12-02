@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
+import { skillFingerprint } from "./SkillFingerprint";
 import { skillMetadata, validSkillKey } from "./OpenCodeSkill";
 import { readSafeZip, type ZipEntry } from "./SafeZip";
 
@@ -9,7 +10,7 @@ export interface BundleDescriptor { sha256: string; items: BundleItem[]; }
 
 export class SkillInstaller {
   constructor(private readonly cleanup: typeof fs.rm = fs.rm) {}
-  async install(bundle: Buffer, descriptor: BundleDescriptor, skillsDirectory: string, approvedOverwrites = new Set<string>()): Promise<string[]> {
+  async install(bundle: Buffer, descriptor: BundleDescriptor, skillsDirectory: string, approvedOverwrites: ReadonlySet<string> | ReadonlyMap<string, string> = new Map()): Promise<string[]> {
     assertHash(bundle, descriptor.sha256, "Bundle");
     const outer = readSafeZip(bundle); const staged: Array<{ target: string; stage: string; backup?: string; committed: boolean }> = [];
     const keys = descriptor.items.map(item => item.skillKey);
@@ -43,6 +44,9 @@ export class SkillInstaller {
       for (const operation of staged) {
         if (await exists(operation.target)) {
           if (!approvedOverwrites.has(path.basename(operation.target))) throw new Error(`Skill 安装冲突：${path.basename(operation.target)}`);
+          if ("get" in approvedOverwrites && await skillFingerprint(operation.target) !== approvedOverwrites.get(path.basename(operation.target))) {
+            throw new Error(`同名 Skill 已变化，请重新确认覆盖：${path.basename(operation.target)}`);
+          }
           if (!(await fs.lstat(operation.target)).isDirectory()) throw new Error(`Skill 目标不是普通目录：${operation.target}`);
           operation.backup = path.join(skillsDirectory, `.yantu-backup-${randomUUID()}`); await fs.rename(operation.target, operation.backup); }
         await fs.rename(operation.stage, operation.target); operation.committed = true;

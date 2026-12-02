@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { promises as fs, lstatSync, readFileSync } from "node:fs";
+import { promises as fs, existsSync, lstatSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { z } from "zod/v4";
 import { realDirectory } from "../host/OpenCodePaths";
@@ -74,8 +74,13 @@ export class AsdmInstaller {
 
   async install(
     archive: Buffer, projectRoot: string, assetId: number,
-    confirm: (commands: string[], fileCount: number) => Promise<boolean> = async () => true,
+    confirm: (commands: string[], fileCount: number, skipped: readonly string[]) => Promise<boolean> = async () => true,
   ): Promise<string[] | undefined> {
+    const pending = (await fs.readdir(projectRoot, { withFileTypes: true })).find(entry =>
+      entry.isDirectory() && entry.name.startsWith(".yantu-asdm-stage-") &&
+      existsSync(path.join(projectRoot, entry.name, "transaction.json")),
+    );
+    if (pending) throw new Error(`发现未清理的 ASDM 安装记录，请检查 ${path.join(projectRoot, pending.name)}`);
     const entries = readSafeZip(archive);
     const roots = new Set(entries.flatMap(entry => {
       const index = entry.name.split("/").indexOf(".asdm");
@@ -88,6 +93,7 @@ export class AsdmInstaller {
     const previous = manifest.assets[id];
     const files = new Map<string, Buffer>();
     const commands: Record<string, string> = {};
+    const skipped: string[] = [];
     const owners = Object.entries(manifest.assets).filter(([key]) => key !== id);
     const occupied = new Set(owners.flatMap(([, asset]) => Object.values(asset.commands).map(name => name.toLowerCase())));
     for (const entry of entries) {
@@ -100,6 +106,10 @@ export class AsdmInstaller {
       const match = /^\.asdm\/toolsets\/([^/]+)\/actions\/([^/]+)\.md$/.exec(relative);
       if (!match) continue;
       const [, toolset, action] = match;
+      if (toolset === "action-to-codebuddy" && action === "action-to-codebuddy") {
+        skipped.push(`${toolset}/${action}`);
+        continue;
+      }
       if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(toolset!) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(action!)) {
         throw new Error(`ASDM 命令名无效：${relative}`);
       }
@@ -112,7 +122,7 @@ export class AsdmInstaller {
       commands[relative] = name;
       files.set(name, renderAsdmCommand(toolset!, action!, bytes));
     }
-    if (!Object.keys(commands).length) throw new Error("工具包没有可安装的 ASDM action");
+    if (!Object.keys(commands).length) throw new Error(skipped.length ? "工具包仅有 CodeBuddy 专用动作，没有可安装的 OpenCode 命令" : "工具包没有可安装的 ASDM action");
 
     const changes = new Map<string, { before?: Buffer; after?: Buffer }>();
     for (const name of new Set([...files.keys(), ...Object.keys(previous?.files ?? {})])) {
@@ -136,18 +146,32 @@ export class AsdmInstaller {
     }
     changes.set(markerPath, { before: oldMarker, after: Buffer.from(JSON.stringify({ assetIds: Object.keys(manifest.assets).map(Number) })) });
     changes.set(manifestPath, { before: oldManifest, after: Buffer.from(JSON.stringify(manifest, null, 2)) });
-    if (!await confirm(commandNames, files.size)) return undefined;
+    if (!await confirm(commandNames, files.size, skipped)) return undefined;
 
     const stage = await fs.mkdtemp(path.join(projectRoot, ".yantu-asdm-stage-"));
     const committed: Array<{ target: string; backup?: string; created: boolean }> = [];
     const directories: string[] = [];
     let preserveStage = false;
+    const journal = {
+      version: 1, assetId,
+      changes: [...changes].map(([target, { before, after }], index) => ({
+        target, originalSha256: before ? hash(before) : null, installedSha256: after ? hash(after) : null,
+        backup: before ? `${index}.old` : null, staged: after ? `${index}.new` : null,
+      })),
+      committed: 0,
+    };
+    async function recordTransaction(): Promise<void> {
+      const temporary = path.join(stage, "transaction.next");
+      await fs.writeFile(temporary, JSON.stringify(journal, null, 2), { mode: 0o600, flush: true });
+      await fs.rename(temporary, path.join(stage, "transaction.json"));
+    }
     try {
       let index = 0;
       for (const change of changes.values()) {
         if (change.after) await fs.writeFile(path.join(stage, `${index}.new`), change.after, { flag: "wx" });
         index++;
       }
+      await recordTransaction();
       index = 0;
       for (const [name, { before, after }] of changes) {
         const current = await readTarget(projectRoot, name);
@@ -168,7 +192,8 @@ export class AsdmInstaller {
           await fs.link(path.join(stage, `${index}.new`), target);
           operation.created = true;
         }
-        index++;
+        journal.committed = ++index;
+        await recordTransaction();
       }
     } catch (error) {
       const failures: unknown[] = [];

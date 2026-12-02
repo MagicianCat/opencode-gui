@@ -1,14 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { marked } from "marked";
-import { vscode } from "./utils/vscode";
-import { parseHostMessage } from "../shared/messages";
-
-const [wikiTitles, setWikiTitles] = createSignal<Record<number, string>>({});
-const requestedTitles = new Set<number>();
-window.addEventListener("message", event => {
-  const message = parseHostMessage(event.data);
-  if (message?.type === "wiki-metadata") setWikiTitles(current => ({ ...current, [message.documentId]: message.title }));
-});
+import type { WebviewMessage } from "../shared/messages";
 
 interface WikiDocument { id: number; title: string }
 function wikiId(href: string): number | undefined {
@@ -30,13 +22,14 @@ export function citedWikiDocuments(markdown: string): WikiDocument[] {
   });
   return [...found.values()];
 }
-export function WikiDownloads(props: { disabled?: boolean; content: string; expanded: boolean; onToggle: () => void }) {
+export function WikiDownloads(props: { post(message: WebviewMessage): void; titles: Record<number, string>; disabled?: boolean; content: string; expanded: boolean; onToggle: () => void }) {
+  const requestedTitles = new Set<number>();
   const documents = createMemo(() => citedWikiDocuments(props.content));
   createEffect(() => {
     for (const document of documents()) {
       if (requestedTitles.has(document.id)) continue;
       requestedTitles.add(document.id);
-      vscode.postMessage({ type: "wiki-metadata-request", documentId: document.id });
+      props.post({ type: "wiki-metadata-request", documentId: document.id });
     }
   });
   const [selection, setSelection] = createSignal<number[] | undefined>();
@@ -50,10 +43,10 @@ export function WikiDownloads(props: { disabled?: boolean; content: string; expa
       <div class="wiki-downloads-head"><button class="resource-fold-toggle" aria-expanded={props.expanded} onClick={props.onToggle}><span aria-hidden="true">{props.expanded ? "▾" : "▸"}</span><strong>引用的 Wiki 文档（{documents().length}）</strong></button><Show when={props.expanded}><button onClick={() => setSelection(documents().slice(0, 20).map(document => document.id))}>全选</button></Show></div>
       <Show when={props.expanded}>
       <For each={documents()}>{document => <div class="wiki-download-row">
-        <label><input type="checkbox" checked={selected().includes(document.id)} onChange={() => toggle(document.id)} />{wikiTitles()[document.id] ?? (document.title.startsWith("Wiki 文档 #") ? "正在读取文档名称…" : document.title)}</label>
-        <button onClick={() => vscode.postMessage({ type: "download-wiki", documentIds: [document.id] })}>下载</button>
+        <label><input type="checkbox" checked={selected().includes(document.id)} onChange={() => toggle(document.id)} />{props.titles[document.id] ?? (document.title.startsWith("Wiki 文档 #") ? "正在读取文档名称…" : document.title)}</label>
+        <button onClick={() => props.post({ type: "download-wiki", documentIds: [document.id] })}>下载</button>
       </div>}</For>
-      <button class="primary compact" disabled={props.disabled || !selected().length} onClick={() => vscode.postMessage({ type: "download-wiki", documentIds: selected().slice(0, 20) })}>一键下载（{selected().length}）</button>
+      <button class="primary compact" disabled={props.disabled || !selected().length} onClick={() => props.post({ type: "download-wiki", documentIds: selected().slice(0, 20) })}>一键下载（{selected().length}）</button>
       <Show when={documents().length > 20}><small>每次最多选择 20 篇文档</small></Show>
       </Show>
     </section>

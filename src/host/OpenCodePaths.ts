@@ -3,9 +3,11 @@ import * as path from "node:path";
 import { promises as fs } from "node:fs";
 
 export function skillDirectory(project?: string): string {
+  const configured = process.env.XDG_CONFIG_HOME;
+  const config = configured && path.isAbsolute(configured) ? configured : path.join(os.homedir(), ".config");
   return project
     ? path.join(project, ".opencode", "skills")
-    : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "opencode", "skills");
+    : path.join(config, "opencode", "skills");
 }
 
 export async function realDirectory(root: string, directory: string): Promise<void> {

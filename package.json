@@ -77,7 +77,10 @@
     "package": "vsce package",
     "publish": "vsce publish --skip-duplicate --no-dependencies && source .env && ovsx publish -p \"$OPEN_VSX_KEY\" --no-dependencies",
     "publish:pre": "vsce publish --pre-release --no-dependencies && source .env && ovsx publish --pre-release -p \"$OPEN_VSX_KEY\" --no-dependencies",
-    "google-login": "gcloud auth application-default login"
+    "google-login": "gcloud auth application-default login",
+    "build:desktop": "pnpm --dir desktop build",
+    "test:desktop:types": "tsc -p desktop/tsconfig.json",
+    "package:desktop": "pnpm build:desktop && node scripts/package-desktop.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.50.0",

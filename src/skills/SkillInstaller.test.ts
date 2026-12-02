@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { skillFingerprint } from "./SkillFingerprint";
 import { SkillInstaller } from "./SkillInstaller";
 
 const temporary: string[] = [];
@@ -26,6 +27,23 @@ describe("SkillInstaller", () => {
     const artifact = storedZip("SKILL.md", Buffer.from(skill)); const bundle = storedZip("sample/sample.zip", artifact); const cleanup = async () => { throw new Error("cleanup failed"); };
     await expect(new SkillInstaller(cleanup as typeof fs.rm).install(bundle, { sha256: sha(bundle), items: [{ skillKey: "sample", artifactFileName: "sample.zip", artifactSha256: sha(artifact) }] }, skills, new Set(["sample"]))).resolves.toEqual(["sample"]);
     expect(await fs.readFile(path.join(skills, "sample", "SKILL.md"), "utf8")).toBe(skill);
+  });
+  it("preserves a Skill changed after the overwrite confirmation", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "yantu-install-"));
+    temporary.push(root);
+    const target = path.join(root, "sample");
+    await fs.mkdir(target);
+    const file = path.join(target, "SKILL.md");
+    await fs.writeFile(file, "before");
+    const approved = new Map([["sample", await skillFingerprint(target)]]);
+    await fs.writeFile(file, "edited");
+    const artifact = storedZip("SKILL.md", Buffer.from(skill));
+    const bundle = storedZip("sample/sample.zip", artifact);
+    await expect(new SkillInstaller().install(bundle, { sha256: sha(bundle), items: [
+      { skillKey: "sample", artifactFileName: "sample.zip", artifactSha256: sha(artifact) },
+    ] }, root, approved)).rejects.toThrow("重新确认");
+    expect(await fs.readFile(file, "utf8")).toBe("edited");
+    expect(await fs.readdir(root)).toEqual(["sample"]);
   });
 });
 function sha(value: Buffer): string { return createHash("sha256").update(value).digest("hex"); }

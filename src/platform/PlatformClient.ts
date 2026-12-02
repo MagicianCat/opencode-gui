@@ -1,5 +1,4 @@
 import { createHash, randomBytes } from "node:crypto";
-import type * as vscode from "vscode";
 import { z } from "zod/v4";
 import { readSafeZip } from "../skills/SafeZip";
 import { OPEN_CODE_PLATFORM } from "../host/OpenCodeTarget";
@@ -13,7 +12,12 @@ const RunSchema = z.object({ runKey: z.string(), status: z.string().optional(), 
 
 export interface PlatformClientOptions {
   apiBaseUrl: () => string;
-  secrets: Pick<vscode.SecretStorage, "get" | "store" | "delete">;
+  secrets: {
+    get(key: string): PromiseLike<string | undefined>;
+    store(key: string, value: string): PromiseLike<void>;
+    delete(key: string): PromiseLike<void>;
+  };
+  clientName?: string;
 }
 export interface SessionDetail {
   messages: Array<{ id: string; role: "user" | "assistant"; content: string; runKey?: string; createdAt?: string }>;
@@ -29,20 +33,29 @@ export class HttpError extends Error {
 
 export class PlatformClient {
   private accessToken?: string;
+  private authEpoch = 0;
+  private refreshPending?: Promise<void>;
   constructor(private readonly options: PlatformClientOptions) {}
 
   async restore(): Promise<boolean> {
     this.baseUrl();
     if (this.accessToken) return true;
+    const epoch = this.authEpoch;
     const refreshToken = await this.options.secrets.get(TOKEN_KEY);
-    if (!refreshToken) return false;
-    try { await this.refresh(refreshToken); return true; } catch { await this.logout(); return false; }
+    if (!refreshToken || epoch !== this.authEpoch) return false;
+    try { await this.refresh(refreshToken); return true; }
+    catch (error) {
+      if (!(error instanceof HttpError) || ![401, 403].includes(error.status)) throw error;
+      if (epoch === this.authEpoch) await this.options.secrets.delete(TOKEN_KEY);
+      return false;
+    }
   }
 
   async beginDeviceLogin(): Promise<DeviceLogin> {
+    const epoch = this.authEpoch;
     const verifier = randomBytes(48).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
-    const device = DeviceSchema.parse(await this.requestRaw("/auth/ide/authorizations", { method: "POST", body: JSON.stringify({ clientName: "OpenCode / 研途助手", codeChallenge: challenge, codeChallengeMethod: "S256" }), signal: AbortSignal.timeout(12000) }));
+    const device = DeviceSchema.parse(await this.requestRaw("/auth/ide/authorizations", { method: "POST", body: JSON.stringify({ clientName: this.options.clientName ?? "OpenCode / 研途助手", codeChallenge: challenge, codeChallengeMethod: "S256" }), signal: AbortSignal.timeout(12000) }));
     const controller = new AbortController(); const verification = new URL(device.verificationUri); verification.search = ""; verification.searchParams.set("user_code", device.userCode);
     return {
       userCode: device.userCode,
@@ -52,11 +65,34 @@ export class PlatformClient {
         const deadline = Date.now() + device.expiresIn * 1000;
         while (Date.now() < deadline) {
           if (controller.signal.aborted) throw abortError();
-          const response = await fetch(this.url("/auth/ide/token"), { ...this.jsonInit("POST", { deviceCode: device.deviceCode, codeVerifier: verifier }), signal: controller.signal });
-          if (response.status === 202 || response.status === 428) { await delay(device.pollInterval * 1000, controller.signal); continue; }
+          const polling = new AbortController();
+          const cancel = () => polling.abort();
+          controller.signal.addEventListener("abort", cancel, { once: true });
+          const timeout = setTimeout(() => polling.abort(), Math.max(0, Math.min(15000, deadline - Date.now())));
+          let response: Response;
+          try {
+            response = await fetch(this.url("/auth/ide/token"), {
+              ...this.jsonInit("POST", { deviceCode: device.deviceCode, codeVerifier: verifier }),
+              redirect: "error", signal: polling.signal,
+            });
+          } catch (error) {
+            if (controller.signal.aborted) throw abortError();
+            if (polling.signal.aborted) throw new Error(Date.now() >= deadline ? "登录授权已过期，请重试" : "登录服务响应超时，请重试");
+            throw error;
+          } finally {
+            clearTimeout(timeout);
+            controller.signal.removeEventListener("abort", cancel);
+          }
+          if (response.status === 202 || response.status === 428) {
+            await response.body?.cancel();
+            await delay(Math.max(0, Math.min(deadline - Date.now(), device.pollInterval * 1000)), controller.signal);
+            continue;
+          }
           if (!response.ok) throw await toHttpError(response);
           const tokens = TokenSchema.parse(await response.json());
-          if (controller.signal.aborted) throw abortError();
+          if (controller.signal.aborted || epoch !== this.authEpoch) throw abortError();
+          this.authEpoch++;
+          this.refreshPending = undefined;
           await this.acceptTokens(tokens);
           return;
         }
@@ -66,12 +102,18 @@ export class PlatformClient {
   }
 
   async logout(): Promise<void> {
+    this.invalidate();
     const refreshToken = await this.options.secrets.get(TOKEN_KEY);
+    await this.options.secrets.delete(TOKEN_KEY);
     if (refreshToken) {
       try { await this.requestRaw("/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken }) }); } catch { /* local logout still succeeds */ }
     }
+  }
+
+  invalidate(): void {
+    this.authEpoch++;
     this.accessToken = undefined;
-    await this.options.secrets.delete(TOKEN_KEY);
+    this.refreshPending = undefined;
   }
 
   async sessions(): Promise<Session[]> {
@@ -174,20 +216,35 @@ export class PlatformClient {
   }
   private async authorizedFetch(path: string, init: RequestInit): Promise<Response> {
     if (!this.accessToken && !(await this.restore())) throw new HttpError(401, "未登录");
+    const epoch = this.authEpoch;
+    const tokenUsed = this.accessToken;
     let response = await fetch(this.url(path), this.withAuth(init));
     if (response.status === 401) {
-      const token = await this.options.secrets.get(TOKEN_KEY);
-      if (!token) throw await toHttpError(response);
-      await response.body?.cancel();
-      await this.refresh(token);
+      if (epoch !== this.authEpoch) throw new HttpError(401, "登录状态已变化");
+      if (tokenUsed === this.accessToken) {
+        const token = await this.options.secrets.get(TOKEN_KEY);
+        if (!token || epoch !== this.authEpoch) throw await toHttpError(response);
+        await response.body?.cancel();
+        await this.refresh(token);
+      } else await response.body?.cancel();
+      if (epoch !== this.authEpoch) throw new HttpError(401, "登录状态已变化");
       response = await fetch(this.url(path), this.withAuth(init));
     }
     if (!response.ok) throw await toHttpError(response);
     return response;
   }
-  private async refresh(refreshToken: string): Promise<void> {
-    const tokens = TokenSchema.parse(await this.requestRaw("/auth/refresh", { method: "POST", body: JSON.stringify({ refreshToken }) }));
-    await this.acceptTokens(tokens, refreshToken);
+  private refresh(refreshToken: string): Promise<void> {
+    if (this.refreshPending) return this.refreshPending;
+    const epoch = this.authEpoch;
+    const pending = (async () => {
+      const tokens = TokenSchema.parse(await this.requestRaw("/auth/refresh", {
+        method: "POST", body: JSON.stringify({ refreshToken }),
+      }));
+      if (epoch !== this.authEpoch) throw new HttpError(401, "登录状态已变化");
+      await this.acceptTokens(tokens, refreshToken);
+    })().finally(() => { if (this.refreshPending === pending) this.refreshPending = undefined; });
+    this.refreshPending = pending;
+    return pending;
   }
   private async acceptTokens(tokens: z.infer<typeof TokenSchema>, fallback?: string): Promise<void> {
     this.accessToken = tokens.accessToken;
@@ -195,11 +252,11 @@ export class PlatformClient {
     if (refreshToken) await this.options.secrets.store(TOKEN_KEY, refreshToken);
   }
   private async requestRaw(path: string, init: RequestInit): Promise<unknown> {
-    const response = await fetch(this.url(path), { ...this.jsonInit(init.method ?? "GET"), signal: AbortSignal.timeout(15000), ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
+    const response = await fetch(this.url(path), { ...this.jsonInit(init.method ?? "GET"), signal: AbortSignal.timeout(15000), ...init, redirect: "error", headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
     if (!response.ok) throw await toHttpError(response);
     return response.status === 204 ? undefined : response.json();
   }
-  private withAuth(init: RequestInit): RequestInit { return { signal: AbortSignal.timeout(30000), ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}), Authorization: `Bearer ${this.accessToken}` } }; }
+  private withAuth(init: RequestInit): RequestInit { return { signal: AbortSignal.timeout(30000), ...init, redirect: "error", headers: { "Content-Type": "application/json", ...(init.headers ?? {}), Authorization: `Bearer ${this.accessToken}` } }; }
   private jsonInit(method: string, body?: unknown): RequestInit { return { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }; }
   private baseUrl(): URL { return validateServiceBaseUrl(this.options.apiBaseUrl()); }
   private url(path: string): string { return `${this.baseUrl().toString().replace(/\/$/, "")}${path}`; }
@@ -211,11 +268,19 @@ function normalizeSession(value: unknown): Session | null { const r = asRecord(v
 function normalizeMessage(value: unknown): { id: string; role: "user" | "assistant"; content: string; runKey?: string; createdAt?: string } | null { const r = asRecord(value); const id = r.messageKey ?? r.id ?? r.sequenceNo ?? r.sequence; const rawRole = r.role ?? r.senderType; const role = rawRole === "USER" || rawRole === "user" ? "user" : rawRole === "ASSISTANT" || rawRole === "assistant" ? "assistant" : null; const content = r.content ?? r.text; if ((typeof id !== "string" && postsafe(id) === undefined) || !role || typeof content !== "string") return null; return { id: typeof id === "string" ? id : String(id), role, content, runKey: typeof r.runKey === "string" ? r.runKey : undefined, createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined }; }
 function postsafe(value: unknown): string | undefined { return typeof value === "number" ? String(value) : undefined; }
 async function toHttpError(response: Response): Promise<HttpError> { let message = `${response.status} ${response.statusText}`; try { const body = asRecord(await response.json()); message = platformError(body.code ?? body.errorCode) ?? String(body.message ?? body.error ?? message); } catch { /* use status */ } return new HttpError(response.status, message); }
-function delay(ms: number, signal: AbortSignal): Promise<void> { return new Promise((resolve, reject) => { const timer = setTimeout(resolve, ms); signal.addEventListener("abort", () => { clearTimeout(timer); reject(abortError()); }, { once: true }); }); }
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(abortError()); return; }
+    const cancel = () => { clearTimeout(timer); reject(abortError()); };
+    const timer = setTimeout(() => { signal.removeEventListener("abort", cancel); resolve(); }, ms);
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
 function abortError(): Error { const error = new Error("登录已取消"); error.name = "AbortError"; return error; }
 
 
 export function platformError(code: unknown): string | undefined {
+  if (code === "AGENT_BUNDLE_CONTEXT_MISMATCH") return "请在 OpenCode 中重新提问，获取可安装的 Skill 推荐";
   if (code === "PLATFORM_NOT_AVAILABLE") return "研枢平台尚未启用 OpenCode 或暂不可用";
   if (code === "BUNDLE_ARTIFACT_NOT_FOUND") return "该 Skill 暂无适用于 OpenCode 的可用产物";
 }

@@ -89,6 +89,22 @@ describe("AsdmInstaller", () => {
     expect((await fs.readdir(root)).some(name => name.startsWith(".yantu-asdm-stage-"))).toBe(false);
   });
 
+  it("preserves the CodeBuddy-only action while installing OpenCode commands from the same bundle", async () => {
+    const root = project();
+    const legacy = ".asdm/toolsets/action-to-codebuddy/actions/action-to-codebuddy.md";
+    const web = ".asdm/toolsets/code-dev-sc274/actions/prd-code-web.md";
+    const legacyBody = "Generate CodeBuddy references.\n  @.asdm/toolsets/design/actions/review.md";
+    const webBody = "Use @vue/test-utils to test components.";
+    const confirm = vi.fn(async () => true);
+    await expect(new AsdmInstaller().install(archive({
+      [legacy]: legacyBody, [web]: webBody, [source]: "Review",
+    }), root, 42, confirm)).resolves.toEqual(["prd-code-web", "review"]);
+    expect(confirm).toHaveBeenCalledWith(["prd-code-web", "review"], 5, ["action-to-codebuddy/action-to-codebuddy"]);
+    expect(readFileSync(path.join(root, legacy), "utf8")).toBe(legacyBody);
+    expect(existsSync(path.join(root, ".opencode/commands/action-to-codebuddy.md"))).toBe(false);
+    expect(readFileSync(path.join(root, ".opencode/commands/prd-code-web.md"), "utf8")).toContain(webBody);
+  });
+
   it("does not write anything after cancellation or unsupported action syntax", async () => {
     const root = project();
     const installer = new AsdmInstaller();
