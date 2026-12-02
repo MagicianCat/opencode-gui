@@ -1691,6 +1691,80 @@ button:hover { background: var(--button-secondary-hover-background); } button:di
 .device-label { margin: 20px 0 8px; }.device-code { padding: 12px; border: 1px solid var(--focus-border); border-radius: 7px; color: var(--foreground); background: var(--editor-background); font: 700 22px/1.2 var(--editor-font-family); letter-spacing: .12em; user-select: all; }
 .history { position: absolute; z-index: 4; inset: 42px 0 auto 0; max-height: 60vh; padding: 10px; overflow: auto; background: var(--sidebar-background); border-bottom: 1px solid var(--panel-border); box-shadow: 0 8px 16px rgba(0,0,0,.2); }.history-title { padding: 5px 6px 10px; font-weight: 600; }.session { display:flex; }.session button:first-child { flex:1; overflow:hidden; text-align:left; text-overflow:ellipsis; white-space:nowrap; background:transparent; }.session.active { background: var(--button-secondary-background); }.delete { background:transparent; }.link { margin-top:10px; color:var(--text-link-foreground); background:transparent; }
 .messages { flex: 1; overflow-y: auto; padding: 12px; }.message { margin-bottom: 18px; }.message.user { margin-left: 20px; padding: 9px 11px; border-radius: 9px; background: var(--button-secondary-background); }.role { margin-bottom: 5px; color: var(--description-foreground); font-size: 11px; font-weight: 600; }.content { line-height: 1.55; overflow-wrap: anywhere; }.content pre { overflow:auto; }.content p:first-child { margin-top:0; }.content p:last-child { margin-bottom:0; }
+/* Explicit Markdown typography also works inside the Desktop host's CSS reset. */
+.message.assistant .content :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1em 0 0.45em;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.message.assistant .content h1 { font-size: 1.4em; }
+.message.assistant .content h2 { font-size: 1.25em; }
+.message.assistant .content h3 { font-size: 1.12em; }
+.message.assistant .content :is(h4, h5, h6) { font-size: 1em; }
+
+.message.assistant .content p { margin: 0.65em 0; }
+.message.assistant .content > div > :first-child { margin-block-start: 0; }
+.message.assistant .content > div > :last-child { margin-block-end: 0; }
+
+.message.assistant .content :is(ul, ol) {
+  margin: 0.65em 0;
+  padding-inline-start: 1.65em;
+  list-style-position: outside;
+}
+
+.message.assistant .content ul { list-style-type: disc; }
+.message.assistant .content ol { list-style-type: decimal; }
+.message.assistant .content li { display: list-item; }
+.message.assistant .content li + li { margin-block-start: 0.2em; }
+.message.assistant .content li :is(ul, ol) { margin-block: 0.25em; }
+.message.assistant .content li > p { margin-block: 0.25em; }
+.message.assistant .content strong { font-weight: 700; }
+
+.message.assistant .content a[href] {
+  color: var(--text-link-foreground);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.message.assistant .content blockquote {
+  margin: 0.75em 0;
+  padding: 0.3em 0.75em;
+  border-inline-start: 3px solid var(--text-blockquote-border);
+  background: var(--text-blockquote-background);
+}
+
+.message.assistant .content :is(pre, code) { font-family: var(--editor-font-family, monospace); }
+.message.assistant .content :not(pre) > code {
+  padding: 0.1em 0.25em;
+  border-radius: 3px;
+  background: var(--text-code-block-background);
+}
+
+.message.assistant .content pre {
+  margin: 0.75em 0;
+  padding: 0.75em;
+  border-radius: 5px;
+  background: var(--text-code-block-background);
+  white-space: pre;
+}
+
+.message.assistant .content table {
+  display: block;
+  max-width: 100%;
+  margin: 0.75em 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.message.assistant .content :is(th, td) {
+  border: 1px solid var(--panel-border);
+  padding: 0.35em 0.55em;
+  text-align: start;
+}
+
+.message.assistant .content th { font-weight: 650; }
+.message.assistant .content hr { margin: 1em 0; border-top: 1px solid var(--panel-border); }
 .message.thinking .content { display:flex; min-height:24px; align-items:center; gap:8px; color:var(--description-foreground); }.thinking-copy { animation:thinking-copy-in 150ms ease-out; }.thinking-dots { display:inline-flex; align-items:center; gap:3px; }.thinking-dots i { width:4px; height:4px; border-radius:50%; background:var(--text-link-foreground); animation:thinking-dot 1.1s ease-in-out infinite; }.thinking-dots i:nth-child(2) { animation-delay:.16s; }.thinking-dots i:nth-child(3) { animation-delay:.32s; }
 @keyframes thinking-copy-in { from { opacity:0; transform:translateY(3px); } to { opacity:1; transform:translateY(0); } }
 @keyframes thinking-dot { 0%,70%,100% { opacity:.25; transform:translateY(0); } 35% { opacity:1; transform:translateY(-2px); } }

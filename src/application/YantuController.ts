@@ -7,6 +7,7 @@ import { SseClient, type SseEvent } from "../transport/SseClient";
 import { parseWebviewMessage, type ChatMessage, type HostMessage, type OsType, type Recommendation, type Session, type SkillUpdate, type WebviewMessage } from "../shared/messages";
 import { addInstallStatus, compareVersions, scanPlatformSkills, scanSkills, type PlatformSkill } from "../skills/SkillScanner";
 import { parseBundleDescriptor, SkillInstaller } from "../skills/SkillInstaller";
+import { DynamicAsdmInstaller } from "../skills/DynamicAsdmInstaller";
 import { AsdmInstaller } from "../skills/AsdmInstaller";
 import { skillDirectory, realDirectory } from "../host/OpenCodePaths";
 import { detectOs, OPEN_CODE_PLATFORM } from "../host/OpenCodeTarget";
@@ -15,18 +16,20 @@ import { validSkillKey } from "../skills/OpenCodeSkill";
 import type { HostPorts } from "./HostPorts";
 import { SerialTaskQueue } from "../utils/SerialTaskQueue";
 
-interface ViewState { authenticated: boolean; loginPending?: boolean; userCode?: string; osType: OsType; sessions: Session[]; currentSessionKey?: string; currentRunKey?: string; messages: ChatMessage[]; recommendations: Recommendation[]; asdmAssets?: Record<string, "installed" | "partial" | "conflict">; operation?: string; cancelled?: boolean; skillUpdates: SkillUpdate[]; updatesChecking: boolean; updatesInstalling: boolean; updateError?: string; running: boolean; connection: "idle" | "connecting" | "connected" | "reconnecting" | "closed"; error?: string; }
+interface ViewState { authenticated: boolean; loginPending?: boolean; userCode?: string; osType: OsType; sessions: Session[]; currentSessionKey?: string; currentRunKey?: string; messages: ChatMessage[]; recommendations: Recommendation[]; asdmRegistration?: "ready" | "migration" | "pending" | "conflict"; asdmAssets?: Record<string, "installed" | "partial" | "conflict">; operation?: string; cancelled?: boolean; skillUpdates: SkillUpdate[]; updatesChecking: boolean; updatesInstalling: boolean; updateError?: string; running: boolean; connection: "idle" | "connecting" | "connected" | "reconnecting" | "closed"; error?: string; }
 interface UpdateCandidate extends SkillUpdate { versionIds: number[]; targets: Array<{ directory: string; scope: "project" | "global" }>; }
 
 export class YantuController {
   private sse?: SseClient; private loginAttempt?: DeviceLogin; private disposed = false; private readonly installer = new SkillInstaller(); private readonly eventQueue = new SerialTaskQueue(error => this.fail(error));
-  private readonly asdmInstaller = new AsdmInstaller();
+  private readonly asdmInstaller: AsdmInstaller;
   private sessionRevision = 0;
   private pendingCancel?: number;
   private asdmRevision = 0;
   private state: ViewState = { authenticated: false, osType: detectOs(), sessions: [], messages: [], recommendations: [], skillUpdates: [], updatesChecking: false, updatesInstalling: false, running: false, connection: "idle" };
   private updateCandidates: UpdateCandidate[] = [];
-  constructor(private readonly client: PlatformClient, private readonly host: HostPorts) {}
+  constructor(private readonly client: PlatformClient, private readonly host: HostPorts) {
+    this.asdmInstaller = host.asdmRegistry ? new DynamicAsdmInstaller() : new AsdmInstaller();
+  }
 
   dispose(): void {
     this.disposed = true;
@@ -73,6 +76,8 @@ export class YantuController {
           this.notice("error", error instanceof Error ? error.message : "暂时无法打开链接"));
         break;
       case "download-wiki": await this.resourceOperation("正在下载 Wiki…", () => this.downloadWiki(message.documentIds)); break;
+      case "migrate-asdm": await this.resourceOperation("正在升级 ASDM 命令…", () => this.migrateAsdm(), false); break;
+      case "refresh-asdm": await this.refreshAsdm(true); break;
       case "install-asdm-tool": await this.resourceOperation("正在安装 ASDM…", () => this.installAsdmTool(message.assetId)); break;
       case "wiki-metadata-request": {
         const title = await this.client.wikiDocumentMetadata(message.documentId).then(value => value.title, () => "文档已不可访问");
@@ -432,35 +437,84 @@ export class YantuController {
     if (!this.projectRoot()) throw new Error("请先打开本地项目，再安装 ASDM 工具包");
     const root = await this.chooseProjectRoot("ASDM");
     if (!root) return;
+    const registry = await this.requireAsdmRegistry();
+    if (registry?.manifestVersion === 1) {
+      this.state.asdmRegistration = "migration";
+      this.sendState();
+      throw new Error("请先升级项目中已安装的旧版 ASDM 命令");
+    }
     const metadata = await this.client.asdmToolMetadata(assetId);
     this.phase("正在下载 ASDM 工具包…");
     const bytes = await this.client.downloadAsdmTool(assetId);
-    let skippedActions: readonly string[] = [];
-    const names = await this.host.withWriteLock(root, () => this.asdmInstaller.install(bytes, root, assetId, async (commands, count, skipped) => {
-      skippedActions = skipped;
-      const note = skipped.length ? `\nCodeBuddy 专用动作仅保留源文件：${skipped.join("、")}` : "";
+    const confirm = async (_commands: string[], count: number, conflictHints: readonly string[]) => {
+      const note = this.host.asdmRegistry && conflictHints.length ? `\n命令冲突：${conflictHints.join("、")}` : "";
       const answer = await this.host.confirm(
         `安装 ${metadata.wikiTitle ?? metadata.filename}？`,
-        `工作区：${root}\n文件：${count} 个\n命令：${commands.map(name => "/" + name).join("、")}${note}`, "安装",
+        `工作区：${root}\n文件：${count} 个${note}`, "安装",
       );
       if (!answer) return false;
       if (this.disposed || this.projectRoot() !== root) throw new Error("目标项目已从工作区移除");
       this.phase("正在写入 ASDM 文件和命令…");
       return true;
-    }));
+    };
+    const names = await this.host.withWriteLock(root, () => this.asdmInstaller instanceof DynamicAsdmInstaller
+      ? this.asdmInstaller.install(bytes, root, assetId, confirm, registry?.externalCommands)
+      : this.asdmInstaller.install(bytes, root, assetId, confirm));
     if (!names) return;
+    if (this.host.asdmRegistry) {
+      await this.refreshAsdm(true);
+      this.notice("info", this.state.asdmRegistration === "ready" ? "已安装 ASDM，命令已注册到 OpenCode" : "ASDM 文件已安装，请查看命令注册状态");
+      return;
+    }
     await this.refreshAsdm();
-    this.notice("info", `已安装 ASDM，可在 OpenCode 中使用 ${names.map(name => "/" + name).join("、")}${skippedActions.length ? "。已跳过 CodeBuddy 专用动作" : ""}`);
+    this.notice("info", `已安装 ASDM，可在 OpenCode 中使用 ${names.map(name => "/" + name).join("、")}`);
   }
 
-  async refreshAsdm(): Promise<void> {
+  private async requireAsdmRegistry() {
+    if (!this.host.asdmRegistry) return;
+    const status = await this.host.asdmRegistry(true);
+    if (status.errorCode === "ASDM_INSTALL_LOCKED") {
+      throw new Error("当前项目正在安装资源，或上次中断留下了安装锁。请等待当前安装完成，或完全退出 Desktop 后检查该项目的安装锁。");
+    }
+    if (status.errorCode === "ASDM_RECOVERY_REQUIRED") {
+      throw new Error("发现未完成的 ASDM 安装记录。请保留项目中的 .yantu-asdm-stage-* 目录和备份，检查安装记录后再重试。");
+    }
+    if (status.registration !== "ready") throw new Error("OpenCode ASDM 命令注册失败，请查看 Desktop 日志后重试");
+    return status;
+  }
+
+  private async migrateAsdm(): Promise<void> {
+    const root = this.projectRoot();
+    if (!root || !(this.asdmInstaller instanceof DynamicAsdmInstaller)) throw new Error("当前项目无法升级 ASDM 命令");
+    await this.requireAsdmRegistry();
+    const installer = this.asdmInstaller;
+    const migrated = await this.host.withWriteLock(root, () => installer.migrate(root, async (names, count, retained) => {
+      const details = [`将移除 ${count} 个校验通过的旧命令文件，保留所有原 action。`, ...names];
+      if (retained.length) details.push(`保留已修改文件：${retained.join("、")}`);
+      const accepted = await this.host.confirm("升级 ASDM 命令？", details.join("\n"), "升级");
+      if (this.disposed || this.projectRoot() !== root) throw new Error("目标项目已变化");
+      return accepted;
+    }));
+    if (!migrated) return;
+    await this.refreshAsdm(true);
+    this.notice("info", this.state.asdmRegistration === "ready" ? "ASDM 命令已升级" : "ASDM 清单已升级，请查看命令注册状态");
+  }
+
+  async refreshAsdm(refresh = false): Promise<void> {
     const root = this.projectRoot();
     const revision = ++this.asdmRevision;
     this.state.asdmAssets = {};
     this.sendState();
-    const assets = root ? await this.asdmInstaller.status(root).catch(() => ({})) : {};
+    const [assets, registry] = await Promise.all([
+      root ? this.asdmInstaller.status(root).catch(() => ({})) : {},
+      root && this.host.asdmRegistry ? this.host.asdmRegistry(refresh).catch(() => undefined) : undefined,
+    ]);
     if (revision !== this.asdmRevision) return;
     this.state.asdmAssets = assets;
+    this.state.asdmRegistration = !root || !this.host.asdmRegistry ? undefined :
+      registry?.manifestVersion === 1 ? "migration" :
+      !registry || registry.registration !== "ready" ? "pending" :
+      registry.actions.some(action => !action.preferred) ? "conflict" : registry.manifestVersion === 2 ? "ready" : undefined;
     this.sendState();
   }
 
@@ -469,9 +523,9 @@ export class YantuController {
     this.sendState();
   }
 
-  private async resourceOperation(label: string, operation: () => Promise<void>): Promise<void> {
+  private async resourceOperation(label: string, operation: () => Promise<void>, requiresLogin = true): Promise<void> {
     if (this.state.operation) return;
-    if (!this.state.authenticated) { this.notice("error", "请先登录研途助手"); return; }
+    if (requiresLogin && !this.state.authenticated) { this.notice("error", "请先登录研途助手"); return; }
     this.phase(label);
     try { await operation(); }
     catch (error) { this.notice("error", error instanceof Error ? error.message : String(error)); }

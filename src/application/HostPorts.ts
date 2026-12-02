@@ -3,6 +3,13 @@ import type { HostMessage } from "../shared/messages";
 export interface Choice { label: string; description: string; value: string }
 
 export interface HostPorts {
+  asdmRegistry?(refresh: boolean): Promise<{
+    manifestVersion: number;
+    registration: string;
+    errorCode?: string;
+    externalCommands: readonly string[];
+    actions: ReadonlyArray<{ readonly actionPath: string; readonly preferred: string; readonly reason: string }>;
+  }>;
   post(message: HostMessage): void;
   log: { info(message: string): void; error(message: string): void };
   getSession(): string | undefined;

@@ -80,7 +80,8 @@
     "google-login": "gcloud auth application-default login",
     "build:desktop": "pnpm --dir desktop build",
     "test:desktop:types": "tsc -p desktop/tsconfig.json",
-    "package:desktop": "pnpm build:desktop && node scripts/package-desktop.mjs"
+    "package:desktop": "pnpm build:desktop && node scripts/package-desktop.mjs",
+    "package:desktop:windows": "pnpm build:desktop && node scripts/package-desktop.mjs --windows"
   },
   "devDependencies": {
     "@playwright/test": "^1.50.0",

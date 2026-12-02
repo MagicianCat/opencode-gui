@@ -63,6 +63,13 @@ export default function App(props: { transport: PanelTransport; projectRestricte
   }}>
     <header class="topbar"><strong>研途助手</strong><div><button class="icon" title="历史会话" onClick={() => setHistoryOpen(!historyOpen())}>☰</button><Show when={state().authenticated}><button class="icon" title="新对话" onClick={() => props.transport.post({ type: "new-session" })}>＋</button></Show></div></header>
     <Show when={props.projectRestricted}><div class="panel" role="status">当前会话无法验证为本机项目。Skill 仅可安装到本机用户目录。</div></Show>
+    <Show when={state().asdmRegistration === "migration"}><section class="panel">
+      旧版 ASDM 命令待迁移 <button disabled={!!state().operation} onClick={() => props.transport.post({ type: "migrate-asdm" })}>升级 ASDM 命令</button>
+    </section></Show>
+    <Show when={state().asdmRegistration === "pending" || state().asdmRegistration === "conflict"}><section class="panel">
+      {state().asdmRegistration === "pending" ? "ASDM 命令未就绪" : "部分 ASDM 命令不可用"}
+      <button disabled={!!state().operation} onClick={() => props.transport.post({ type: "refresh-asdm" })}>刷新命令</button>
+    </section></Show>
     <Show when={state().authenticated} fallback={<section class="login"><div class="logo">研</div><h2>连接研发助手平台</h2><p>使用飞书账号在浏览器中安全登录。扩展不会向对话页面暴露凭证。</p><Show when={state().loginPending} fallback={<button class="primary" onClick={() => props.transport.post({ type: "login" })}>登录研途助手</button>}><Show when={state().userCode} fallback={<p class="muted" role="status">正在连接登录服务…</p>}><p class="device-label">请在浏览器核对设备码</p><div class="device-code" aria-label="设备码">{state().userCode}</div><p class="muted">正在等待授权…</p></Show></Show><Show when={state().error}><p class="error">{state().error}</p></Show></section>}>
       <Show when={historyOpen()}><aside class="history"><div class="history-title">历史会话</div><For each={state().sessions}>{session => <div class={`session ${session.sessionKey === state().currentSessionKey ? "active" : ""}`}><button onClick={() => { props.transport.post({ type: "select-session", sessionKey: session.sessionKey }); setHistoryOpen(false); }}>{session.title}</button><button class="delete" title="删除" onClick={() => props.transport.post({ type: "delete-session", sessionKey: session.sessionKey })}>×</button></div>}</For><Show when={!state().sessions.length}><p class="muted">暂无历史对话</p></Show><button class="link" onClick={() => props.transport.post({ type: "logout" })}>退出登录</button></aside></Show>
       <div class="messages" ref={scroll} onScroll={updateFollowOutput}><Show when={!state().messages.length && !showThinking()}><section class="welcome"><div class="welcome-intro">

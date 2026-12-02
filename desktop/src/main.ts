@@ -1,18 +1,27 @@
 import type { Plugin } from "@opencode/plugin/gui";
 import { app, dialog, safeStorage, shell } from "electron";
+import { z } from "zod/v4";
 import { Schema } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
+import { withWriteLock } from "../../src/host/ResourceLock";
 import { YantuController } from "../../src/application/YantuController";
 import { PlatformClient } from "../../src/platform/PlatformClient";
 import { validateServiceBaseUrl } from "../../src/platform/ServiceUrl";
 import { parseWebviewMessage, type HostMessage } from "../../src/shared/messages";
 import { Bridge, Settings, maxDispatch, maxSnapshot } from "./contract";
-import defaults from "../../config/environments/local.json";
+import { AsdmRpc } from "./asdm/rpc";
+import localDefaults from "../../config/environments/local.json";
 import serverDefaults from "../../config/environments/server.json";
 
-const permittedOrigins = new Set([...Object.values(defaults), ...Object.values(serverDefaults)].map(value => new URL(value).origin));
+const asdmStatus = z.object({
+  protocolVersion: z.literal(2), directory: z.string(), manifestVersion: z.number(), registration: z.string(), errorCode: z.string().optional(),
+  externalCommands: z.array(z.string()),
+  actions: z.array(z.object({ actionPath: z.string(), preferred: z.string(), reason: z.string() })).max(2000),
+});
+
+const permittedOrigins = new Set([...Object.values(localDefaults), ...Object.values(serverDefaults)].map(value => new URL(value).origin));
 const locationKey = (serverId: string, sessionId: string) => `${serverId}\n${sessionId}`;
 
 function platformUrl(value: string, api = false): URL {
@@ -40,31 +49,8 @@ function snapshot(message: HostMessage): string {
   return encoded.length <= maxSnapshot ? encoded : JSON.stringify({ ...compact, messages: [], recommendations: [], sessions: [] });
 }
 
-async function canonicalTarget(directory: string): Promise<string> {
-  try { return await fs.realpath(directory); }
-  catch (error) {
-    const parent = path.dirname(directory);
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === directory) throw error;
-    return path.join(await canonicalTarget(parent), path.basename(directory));
-  }
-}
-
-async function withWriteLock<T>(directory: string, operation: () => Promise<T>): Promise<T> {
-  const real = await canonicalTarget(directory);
-  const locks = path.join(app.getPath("home"), ".cache", "yantu-opencode-desktop-locks");
-  await fs.mkdir(locks, { recursive: true, mode: 0o700 });
-  if (!(await fs.lstat(locks)).isDirectory()) throw new Error("安装锁目录无效");
-  const lock = path.join(locks, createHash("sha256").update(real).digest("hex"));
-  try { await fs.mkdir(lock, { mode: 0o700 }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    throw new Error(`该目录正在安装资源，或存在上一次中断留下的安装锁：${lock}`);
-  }
-  try { return await operation(); }
-  finally { await fs.rmdir(lock); }
-}
-
 export const main: Plugin.MainSetup = ctx => {
+  const defaults = process.platform === "win32" ? serverDefaults : localDefaults;
   const config = ctx.storage.store("platform", { schema: Settings, initial: defaults });
   const windows = new Map<number, { bind: string; instance: string; controller: YantuController; snapshot: string }>();
   const revisions = new Map<number, number>();
@@ -149,6 +135,28 @@ export const main: Plugin.MainSetup = ctx => {
         log: { info() {}, error() { ctx.log.write("warn", "研途助手操作失败"); } },
         getSession: () => sessionKey || undefined,
         async setSession(key) { sessionKey = key ?? ""; selection.set(sessionKey); },
+        async asdmRegistry(refresh) {
+          if (!root || revisions.get(window) !== revision || !ctx.serverEndpoints.get(serverId)?.sameMachine) {
+            throw new Error("仅本机已验证项目支持 ASDM 命令");
+          }
+          const rpc = ctx.client.rpc(AsdmRpc);
+          const options = { location: { directory: root }, signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(8000)]) };
+          let result: z.infer<typeof asdmStatus> | undefined;
+          for (let attempt = 0; attempt < 4; attempt++) {
+            try { result = asdmStatus.parse(await (refresh ? rpc.refresh({}, options) : rpc.status({}, options))); break; }
+            catch {
+              if (options.signal.aborted || revisions.get(window) !== revision) break;
+              await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)));
+            }
+          }
+          if (!result || result.protocolVersion !== 2 || result.directory !== root || revisions.get(window) !== revision) {
+            throw new Error("无法连接 ASDM Server，请重启 OpenCode Desktop 后重试");
+          }
+          if (refresh && result.registration !== "ready") {
+            ctx.log.write("warn", "ASDM 命令注册未就绪", { code: result.errorCode });
+          }
+          return result;
+        },
         webBaseUrl: () => config.value.webBaseUrl,
         async openExternal(value) {
           const url = validateServiceBaseUrl(value);

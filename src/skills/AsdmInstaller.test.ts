@@ -3,6 +3,9 @@ import { execFileSync } from "node:child_process";
 import { promises as fs, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { DynamicAsdmInstaller } from "./DynamicAsdmInstaller";
+import { allocateCommands } from "./AsdmBindings";
+import { loadManifest } from "./AsdmManifest";
 import { AsdmInstaller } from "./AsdmInstaller";
 
 const roots: string[] = [];
@@ -103,6 +106,77 @@ describe("AsdmInstaller", () => {
     expect(readFileSync(path.join(root, legacy), "utf8")).toBe(legacyBody);
     expect(existsSync(path.join(root, ".opencode/commands/action-to-codebuddy.md"))).toBe(false);
     expect(readFileSync(path.join(root, ".opencode/commands/prd-code-web.md"), "utf8")).toContain(webBody);
+  });
+
+  it("migrates only hash-matching legacy commands and preserves user changes", async () => {
+    const root = project();
+    const legacy = new AsdmInstaller();
+    const review = ".asdm/toolsets/design/actions/review.md";
+    const second = ".asdm/toolsets/design/actions/plan.md";
+    await legacy.install(archive({ [review]: "source", [second]: "plan source" }), root, 42);
+    const modified = path.join(root, ".opencode/commands/plan.md");
+    writeFileSync(modified, "user edit");
+    writeFileSync(path.join(root, ".opencode/commands/other.md"), "user command");
+    const dynamic = new DynamicAsdmInstaller();
+    await expect(dynamic.migrate(root, async () => false)).resolves.toBe(false);
+    expect((await loadManifest(root))?.value.version).toBe(1);
+    await expect(dynamic.migrate(root, async () => true)).resolves.toBe(true);
+    expect(existsSync(path.join(root, ".opencode/commands/review.md"))).toBe(false);
+    expect(readFileSync(modified, "utf8")).toBe("user edit");
+    expect(readFileSync(path.join(root, ".opencode/commands/other.md"), "utf8")).toBe("user command");
+    expect(readFileSync(path.join(root, review), "utf8")).toBe("source");
+    const manifest = (await loadManifest(root))?.value;
+    if (manifest?.version !== 2) throw new Error("Expected manifest V2");
+    const names = allocateCommands(manifest, ["plan"]).bindings.map(row => row.name);
+    expect(names).toEqual(["asdm-design-plan", "asdm-design-review"]);
+  });
+
+  it("installs native action assets without generating copied command files", async () => {
+    const root = project();
+    const raw = "# Action\n@.asdm/contexts/rules.md\n$ARGUMENTS\n!`shell example`";
+    await expect(new DynamicAsdmInstaller().install(archive({ [source]: raw }), root, 42, async () => true))
+      .resolves.toEqual(["asdm-design-review"]);
+    expect(readFileSync(path.join(root, source), "utf8")).toBe(raw);
+    expect(existsSync(path.join(root, ".opencode/commands"))).toBe(false);
+  });
+
+  it("uses full names for duplicate aliases and rejects ambiguous full names before writing", async () => {
+    const root = project();
+    const dynamic = new DynamicAsdmInstaller();
+    await expect(dynamic.install(archive({
+      ".asdm/toolsets/a/actions/work.md": "A",
+      ".asdm/toolsets/b/actions/work.md": "B",
+    }), root, 42, async () => true)).resolves.toEqual(["asdm-a-work", "asdm-b-work"]);
+    await expect(dynamic.install(archive({
+      ".asdm/toolsets/a-b/actions/c.md": "Ambiguous A",
+      ".asdm/toolsets/a/actions/b-c.md": "Ambiguous B",
+    }), root, 43, async () => true)).rejects.toThrow("完整命令重名");
+    expect(existsSync(path.join(root, ".asdm/toolsets/a-b/actions/c.md"))).toBe(false);
+  });
+
+  it("excludes the entire legacy toolset and previews only usable fallback names", async () => {
+    const root = project();
+    const legacyRoot = ".asdm/toolsets/action-to-codebuddy";
+    const zip = archive({
+      [legacyRoot + "/actions/action-to-codebuddy.md"]: "legacy",
+      [legacyRoot + "/README.md"]: "legacy documentation",
+      [source]: "Original",
+    });
+    const installer = new DynamicAsdmInstaller();
+    const confirm = vi.fn(async () => true);
+    await installer.install(zip, root, 42, confirm);
+    expect(confirm).toHaveBeenCalledWith(["asdm-design-review"], 1, [
+      "/review 已占用，改用 /asdm-design-review",
+    ]);
+    expect(existsSync(path.join(root, legacyRoot))).toBe(false);
+    expect(readFileSync(path.join(root, source), "utf8")).toBe("Original");
+
+    const upgraded = project();
+    await new AsdmInstaller().install(zip, upgraded, 42);
+    await installer.migrate(upgraded, async () => true);
+    expect(existsSync(path.join(upgraded, legacyRoot))).toBe(true);
+    await installer.install(zip, upgraded, 42, async () => true);
+    expect(existsSync(path.join(upgraded, legacyRoot))).toBe(false);
   });
 
   it("does not write anything after cancellation or unsupported action syntax", async () => {
