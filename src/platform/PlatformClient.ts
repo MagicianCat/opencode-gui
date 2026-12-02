@@ -1,12 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import type * as vscode from "vscode";
 import { z } from "zod/v4";
+import { readSafeZip } from "../skills/SafeZip";
+import { OPEN_CODE_PLATFORM } from "../host/OpenCodeTarget";
 import type { OsType, Session } from "../shared/messages";
 import { validateServiceBaseUrl } from "./ServiceUrl";
-import type { SkillUsageMetadata } from "../telemetry/TelemetryQueue";
-import type { CommandUsageMetadata } from "../telemetry/TelemetryQueue";
 
-const TOKEN_KEY = "yantuAssistant.refreshToken";
+const TOKEN_KEY = "yantuOpenCode.refreshToken";
 const TokenSchema = z.object({ accessToken: z.string(), refreshToken: z.string().optional() }).passthrough();
 const DeviceSchema = z.object({ deviceCode: z.string(), userCode: z.string(), verificationUri: z.string().url(), expiresIn: z.number().positive(), pollInterval: z.number().positive().optional().default(3) }).passthrough();
 const RunSchema = z.object({ runKey: z.string(), status: z.string().optional(), platform: z.string().optional(), osType: z.string().optional() }).passthrough();
@@ -42,7 +42,7 @@ export class PlatformClient {
   async beginDeviceLogin(): Promise<DeviceLogin> {
     const verifier = randomBytes(48).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
-    const device = DeviceSchema.parse(await this.requestRaw("/auth/ide/authorizations", { method: "POST", body: JSON.stringify({ clientName: "CodeBuddy IDE / 研途助手", codeChallenge: challenge, codeChallengeMethod: "S256" }), signal: AbortSignal.timeout(12000) }));
+    const device = DeviceSchema.parse(await this.requestRaw("/auth/ide/authorizations", { method: "POST", body: JSON.stringify({ clientName: "OpenCode / 研途助手", codeChallenge: challenge, codeChallengeMethod: "S256" }), signal: AbortSignal.timeout(12000) }));
     const controller = new AbortController(); const verification = new URL(device.verificationUri); verification.search = ""; verification.searchParams.set("user_code", device.userCode);
     return {
       userCode: device.userCode,
@@ -55,7 +55,9 @@ export class PlatformClient {
           const response = await fetch(this.url("/auth/ide/token"), { ...this.jsonInit("POST", { deviceCode: device.deviceCode, codeVerifier: verifier }), signal: controller.signal });
           if (response.status === 202 || response.status === 428) { await delay(device.pollInterval * 1000, controller.signal); continue; }
           if (!response.ok) throw await toHttpError(response);
-          await this.acceptTokens(TokenSchema.parse(await response.json()));
+          const tokens = TokenSchema.parse(await response.json());
+          if (controller.signal.aborted) throw abortError();
+          await this.acceptTokens(tokens);
           return;
         }
         throw new Error("登录授权已过期，请重试");
@@ -64,7 +66,6 @@ export class PlatformClient {
   }
 
   async logout(): Promise<void> {
-    this.baseUrl();
     const refreshToken = await this.options.secrets.get(TOKEN_KEY);
     if (refreshToken) {
       try { await this.requestRaw("/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken }) }); } catch { /* local logout still succeeds */ }
@@ -89,7 +90,7 @@ export class PlatformClient {
   }
 
   async createSession(osType: OsType): Promise<Session> {
-    const value = await this.request("/agent/sessions", { method: "POST", body: JSON.stringify({ profileKey: "skill-advisor", context: { platform: "CODEBUDDY", osType } }) });
+    const value = await this.request("/agent/sessions", { method: "POST", body: JSON.stringify({ profileKey: "skill-advisor", context: { platform: OPEN_CODE_PLATFORM, osType } }) });
     const session = normalizeSession(asRecord(value).session ?? value);
     if (!session) throw new Error("平台返回了无效的会话");
     return session;
@@ -98,19 +99,31 @@ export class PlatformClient {
   async deleteSession(sessionKey: string): Promise<void> { await this.request(`/agent/sessions/${encodeURIComponent(sessionKey)}`, { method: "DELETE" }); }
 
   async sendMessage(sessionKey: string, content: string, osType: OsType): Promise<z.infer<typeof RunSchema>> {
-    return RunSchema.parse(await this.request(`/agent/sessions/${encodeURIComponent(sessionKey)}/messages`, { method: "POST", body: JSON.stringify({ content, context: { platform: "CODEBUDDY", osType } }) }));
+    return RunSchema.parse(await this.request(`/agent/sessions/${encodeURIComponent(sessionKey)}/messages`, { method: "POST", body: JSON.stringify({ content, context: { platform: OPEN_CODE_PLATFORM, osType } }) }));
   }
 
   async cancelRun(runKey: string): Promise<void> { await this.authorizedFetch(`/agent/runs/${encodeURIComponent(runKey)}:cancel`, { method: "POST" }); }
   async downloadWikiDocuments(documentIds: number[]): Promise<Buffer> {
     const response = await this.authorizedFetch("/wiki/documents:download", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentIds }),
-    }, true);
-    return Buffer.from(await response.arrayBuffer());
+      method: "POST", body: JSON.stringify({ documentIds }), signal: AbortSignal.timeout(60000),
+    });
+    const bytes = await boundedDownload(response, 100 * 1024 * 1024);
+    const documents = readSafeZip(bytes).filter(entry => !entry.directory);
+    if (documents.length !== documentIds.length || documents.some(entry => !entry.name.endsWith(".md"))) {
+      throw new Error("Wiki ZIP 中文档数量或格式不匹配");
+    }
+    return bytes;
   }
   async downloadWikiDocument(documentId: number): Promise<Buffer> {
-    const response = await this.authorizedFetch(`/wiki/documents/${documentId}/download`, {}, true);
-    return Buffer.from(await response.arrayBuffer());
+    const response = await this.authorizedFetch(`/wiki/documents/${documentId}/download`, { signal: AbortSignal.timeout(60000) });
+    if (!/^text\/(?:markdown|plain)(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+      await response.body?.cancel();
+      throw new Error("Wiki 下载没有返回 Markdown");
+    }
+    const bytes = await boundedDownload(response, 50 * 1024 * 1024);
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (/^\s*(?:<!doctype html|<html[\s>])/i.test(text)) throw new Error("Wiki 下载返回了 HTML 页面");
+    return bytes;
   }
   async asdmToolMetadata(assetId: number): Promise<{ filename: string; wikiTitle?: string }> {
     const value = asRecord(await this.request(`/asdm-tool-assets/${assetId}`));
@@ -118,41 +131,27 @@ export class PlatformClient {
     return { filename: value.filename, wikiTitle: typeof value.wikiTitle === "string" ? value.wikiTitle : undefined };
   }
   async downloadAsdmTool(assetId: number): Promise<Buffer> {
-    const response = await this.authorizedFetch(`/asdm-tool-assets/${assetId}/download`, {}, true);
-    return Buffer.from(await response.arrayBuffer());
+    const response = await this.authorizedFetch(`/asdm-tool-assets/${assetId}/download`, { signal: AbortSignal.timeout(120000) });
+    return zipDownload(response);
   }
   async wikiDocumentMetadata(documentId: number): Promise<{ id: number; title: string }> {
     const value = asRecord(await this.request(`/wiki/documents/${documentId}/metadata`));
     if (value.id !== documentId || typeof value.title !== "string") throw new Error("文档名称响应无效");
     return { id: documentId, title: value.title };
   }
-  async recordSkillUsage(metadata: SkillUsageMetadata): Promise<void> {
-    const { conversationFile: _conversationFile, transcriptPath: _transcriptPath, messageIds: _messageIds, ...body } = metadata;
-    await this.request("/telemetry/skill-usage-events", { method: "POST", headers: { "Idempotency-Key": metadata.eventId }, body: JSON.stringify(body) });
-  }
-  async recordCommandUsage(metadata: CommandUsageMetadata): Promise<void> {
-    await this.request("/telemetry/command-usage-events", { method: "POST",
-      headers: { "Idempotency-Key": metadata.eventId }, body: JSON.stringify(metadata) });
-  }
-  async recordGeneration(payload: Record<string, unknown>): Promise<void> {
-    await this.request("/telemetry/generations", { method: "POST", body: JSON.stringify(payload) });
-  }
-  async uploadSkillUsageConversation(eventId: string, compressed: Buffer): Promise<void> {
-    await this.authorizedFetch(`/telemetry/skill-usage-events/${encodeURIComponent(eventId)}/conversation`, { method: "PUT", headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" }, body: compressed as unknown as BodyInit });
-  }
   async createBundle(runKey: string, osType: OsType, skillKeys: string[]): Promise<Record<string, unknown>> {
-    return asRecord(await this.request(`/agent/runs/${encodeURIComponent(runKey)}/bundle`, { method: "POST", body: JSON.stringify({ platform: "CODEBUDDY", osType, skillKeys }) }));
+    return asRecord(await this.request(`/agent/runs/${encodeURIComponent(runKey)}/bundle`, { method: "POST", body: JSON.stringify({ platform: OPEN_CODE_PLATFORM, osType, skillKeys }) }));
   }
   async checkSkillUpdates(osType: OsType, skillKeys: string[]): Promise<SkillUpdateResult[]> {
-    const value = asRecord(await this.request("/skill-updates:check", { method: "POST", body: JSON.stringify({ platform: "CODEBUDDY", osType, skillKeys }) }));
+    const value = asRecord(await this.request("/skill-updates:check", { method: "POST", body: JSON.stringify({ platform: OPEN_CODE_PLATFORM, osType, skillKeys }) }));
     return readArray(value, "items").map(item => { const row = asRecord(item); return { skillKey: String(row.skillKey ?? ""), displayName: typeof row.displayName === "string" ? row.displayName : undefined, latestVersionId: Number(row.latestVersionId), latestVersion: String(row.latestVersion ?? "") }; }).filter(item => item.skillKey && Number.isFinite(item.latestVersionId) && item.latestVersion);
   }
   async createSkillUpdateBundle(osType: OsType, rootVersionIds: number[]): Promise<Record<string, unknown>> {
-    return asRecord(await this.request("/bundles", { method: "POST", body: JSON.stringify({ platform: "CODEBUDDY", osType, rootVersionIds, includeDependencies: true }) }));
+    return asRecord(await this.request("/bundles", { method: "POST", body: JSON.stringify({ platform: OPEN_CODE_PLATFORM, osType, rootVersionIds, includeDependencies: true }) }));
   }
   async downloadBundle(id: string | number): Promise<Buffer> {
-    const response = await this.authorizedFetch(`/bundles/${encodeURIComponent(String(id))}/download`, {}, true);
-    return Buffer.from(await response.arrayBuffer());
+    const response = await this.authorizedFetch(`/bundles/${encodeURIComponent(String(id))}/download`, { signal: AbortSignal.timeout(120000) });
+    return zipDownload(response);
   }
   async authorizationHeader(): Promise<Record<string, string>> {
     this.baseUrl();
@@ -173,17 +172,17 @@ export class PlatformClient {
     if (response.status === 204) return undefined;
     return response.json();
   }
-  private async authorizedFetch(path: string, init: RequestInit, binary = false): Promise<Response> {
+  private async authorizedFetch(path: string, init: RequestInit): Promise<Response> {
     if (!this.accessToken && !(await this.restore())) throw new HttpError(401, "未登录");
     let response = await fetch(this.url(path), this.withAuth(init));
     if (response.status === 401) {
       const token = await this.options.secrets.get(TOKEN_KEY);
       if (!token) throw await toHttpError(response);
+      await response.body?.cancel();
       await this.refresh(token);
       response = await fetch(this.url(path), this.withAuth(init));
     }
     if (!response.ok) throw await toHttpError(response);
-    if (binary) return response;
     return response;
   }
   private async refresh(refreshToken: string): Promise<void> {
@@ -196,11 +195,11 @@ export class PlatformClient {
     if (refreshToken) await this.options.secrets.store(TOKEN_KEY, refreshToken);
   }
   private async requestRaw(path: string, init: RequestInit): Promise<unknown> {
-    const response = await fetch(this.url(path), { ...this.jsonInit(init.method ?? "GET"), ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
+    const response = await fetch(this.url(path), { ...this.jsonInit(init.method ?? "GET"), signal: AbortSignal.timeout(15000), ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
     if (!response.ok) throw await toHttpError(response);
     return response.status === 204 ? undefined : response.json();
   }
-  private withAuth(init: RequestInit): RequestInit { return { ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}), Authorization: `Bearer ${this.accessToken}` } }; }
+  private withAuth(init: RequestInit): RequestInit { return { signal: AbortSignal.timeout(30000), ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}), Authorization: `Bearer ${this.accessToken}` } }; }
   private jsonInit(method: string, body?: unknown): RequestInit { return { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }; }
   private baseUrl(): URL { return validateServiceBaseUrl(this.options.apiBaseUrl()); }
   private url(path: string): string { return `${this.baseUrl().toString().replace(/\/$/, "")}${path}`; }
@@ -211,6 +210,46 @@ function readArray(value: unknown, ...keys: string[]): unknown[] { const record 
 function normalizeSession(value: unknown): Session | null { const r = asRecord(value); const key = r.sessionKey ?? r.key ?? r.id; if (typeof key !== "string") return null; return { ...r, sessionKey: key, title: typeof r.title === "string" ? r.title : "新对话", createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined, updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : undefined } as Session; }
 function normalizeMessage(value: unknown): { id: string; role: "user" | "assistant"; content: string; runKey?: string; createdAt?: string } | null { const r = asRecord(value); const id = r.messageKey ?? r.id ?? r.sequenceNo ?? r.sequence; const rawRole = r.role ?? r.senderType; const role = rawRole === "USER" || rawRole === "user" ? "user" : rawRole === "ASSISTANT" || rawRole === "assistant" ? "assistant" : null; const content = r.content ?? r.text; if ((typeof id !== "string" && postsafe(id) === undefined) || !role || typeof content !== "string") return null; return { id: typeof id === "string" ? id : String(id), role, content, runKey: typeof r.runKey === "string" ? r.runKey : undefined, createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined }; }
 function postsafe(value: unknown): string | undefined { return typeof value === "number" ? String(value) : undefined; }
-async function toHttpError(response: Response): Promise<HttpError> { let message = `${response.status} ${response.statusText}`; try { const body = asRecord(await response.json()); message = String(body.message ?? body.error ?? message); } catch { /* use status */ } return new HttpError(response.status, message); }
+async function toHttpError(response: Response): Promise<HttpError> { let message = `${response.status} ${response.statusText}`; try { const body = asRecord(await response.json()); message = platformError(body.code ?? body.errorCode) ?? String(body.message ?? body.error ?? message); } catch { /* use status */ } return new HttpError(response.status, message); }
 function delay(ms: number, signal: AbortSignal): Promise<void> { return new Promise((resolve, reject) => { const timer = setTimeout(resolve, ms); signal.addEventListener("abort", () => { clearTimeout(timer); reject(abortError()); }, { once: true }); }); }
 function abortError(): Error { const error = new Error("登录已取消"); error.name = "AbortError"; return error; }
+
+
+export function platformError(code: unknown): string | undefined {
+  if (code === "PLATFORM_NOT_AVAILABLE") return "研枢平台尚未启用 OpenCode 或暂不可用";
+  if (code === "BUNDLE_ARTIFACT_NOT_FOUND") return "该 Skill 暂无适用于 OpenCode 的可用产物";
+}
+
+async function zipDownload(response: Response): Promise<Buffer> {
+  const bytes = await boundedDownload(response, 250 * 1024 * 1024);
+  if (bytes.length < 4 || bytes.readUInt32LE() !== 0x04034b50) throw new Error("下载未返回有效 ZIP");
+  return bytes;
+}
+
+async function boundedDownload(response: Response, limit: number): Promise<Buffer> {
+  const body = response.body;
+  if (!body) throw new Error("下载响应为空");
+  if (Number(response.headers.get("content-length")) > limit) {
+    await body.cancel();
+    throw new Error("下载文件超过体积上限");
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) throw new Error("下载文件超过体积上限");
+      chunks.push(value);
+    }
+    if (!size) throw new Error("下载响应为空");
+    return Buffer.concat(chunks, size);
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}

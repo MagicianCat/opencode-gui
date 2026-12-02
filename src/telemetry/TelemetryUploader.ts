@@ -1,15 +1,21 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import type * as vscode from "vscode";
-import { HttpError, type PlatformClient } from "../platform/PlatformClient";
-import { TelemetryQueue, type SkillUsageMetadata } from "./TelemetryQueue";
+import { HttpError } from "../platform/PlatformClient";
+import { TelemetryQueue, type CommandUsageMetadata, type SkillUsageMetadata } from "./TelemetryQueue";
+
+interface LegacyTelemetryClient {
+  recordSkillUsage(metadata: SkillUsageMetadata): Promise<void>;
+  recordCommandUsage(metadata: CommandUsageMetadata): Promise<void>;
+  uploadSkillUsageConversation(eventId: string, compressed: Buffer): Promise<void>;
+}
 
 export class TelemetryUploader implements vscode.Disposable {
   private timer?: NodeJS.Timeout;
   private running = false;
   private readonly failedCommandLogAt = new Map<string, number>();
   private readonly queue: TelemetryQueue;
-  constructor(private readonly client: PlatformClient,
+  constructor(private readonly client: LegacyTelemetryClient,
     private readonly logger: Pick<Console, "info" | "error"> = console, queue?: TelemetryQueue) {
     this.queue = queue ?? new TelemetryQueue();
   }

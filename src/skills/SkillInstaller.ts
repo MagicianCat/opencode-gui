@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
+import { skillMetadata, validSkillKey } from "./OpenCodeSkill";
 import { readSafeZip, type ZipEntry } from "./SafeZip";
 
 export interface BundleItem { skillKey: string; version?: string; versionId?: number; artifactFileName: string; artifactSha256: string; }
@@ -8,10 +9,14 @@ export interface BundleDescriptor { sha256: string; items: BundleItem[]; }
 
 export class SkillInstaller {
   constructor(private readonly cleanup: typeof fs.rm = fs.rm) {}
-  async install(bundle: Buffer, descriptor: BundleDescriptor, skillsDirectory: string): Promise<string[]> {
+  async install(bundle: Buffer, descriptor: BundleDescriptor, skillsDirectory: string, approvedOverwrites = new Set<string>()): Promise<string[]> {
     assertHash(bundle, descriptor.sha256, "Bundle");
     const outer = readSafeZip(bundle); const staged: Array<{ target: string; stage: string; backup?: string; committed: boolean }> = [];
+    const keys = descriptor.items.map(item => item.skillKey);
+    if (new Set(keys).size !== keys.length) throw new Error("Bundle 包含重复 Skill");
     await fs.mkdir(skillsDirectory, { recursive: true });
+    let expandedBytes = 0;
+    let expandedEntries = 0;
     try {
       for (const item of descriptor.items) {
         validateSkillKey(item.skillKey);
@@ -19,15 +24,27 @@ export class SkillInstaller {
         const artifact = outer.find(entry => !entry.directory && entry.name === artifactPath);
         if (!artifact) throw new Error(`Bundle 缺少 ${item.skillKey} 的 Artifact`);
         assertHash(artifact.data, item.artifactSha256, item.skillKey);
-        const entries = readSafeZip(artifact.data); const files = normalizeSkillEntries(entries, item.skillKey);
-        if (!files.some(entry => entry.name === "SKILL.md")) throw new Error(`${item.skillKey} 缺少 SKILL.md`);
+        const entries = readSafeZip(artifact.data, {
+          maxEntries: 10000 - expandedEntries,
+          maxTotalBytes: 250 * 1024 * 1024 - expandedBytes,
+        });
+        expandedEntries += entries.length;
+        expandedBytes += entries.reduce((size, entry) => size + entry.data.length, 0);
+        const files = normalizeSkillEntries(entries);
+        const skill = files.find(entry => !entry.directory && entry.name === "SKILL.md");
+        if (!skill) throw new Error(`${item.skillKey} 缺少 SKILL.md`);
+        const metadata = skillMetadata(new TextDecoder("utf-8", { fatal: true }).decode(skill.data));
+        if (metadata.name !== item.skillKey) throw new Error(`${item.skillKey} 的 SKILL.md name 与 OpenCode ID 不匹配`);
         const stage = path.join(skillsDirectory, `.yantu-stage-${randomUUID()}`); await fs.mkdir(stage);
-        for (const entry of files) { const destination = path.join(stage, ...entry.name.split("/")); assertInside(stage, destination); if (entry.directory) await fs.mkdir(destination, { recursive: true }); else { await fs.mkdir(path.dirname(destination), { recursive: true }); await fs.writeFile(destination, entry.data, { flag: "wx" }); } }
-        await fs.writeFile(path.join(stage, ".yantu-platform-skill.json"), JSON.stringify({ schemaVersion: 1, source: "yantu-platform", skillKey: item.skillKey, skillVersionId: item.versionId ?? null, version: item.version ?? null, artifactSha256: item.artifactSha256, installationId: randomUUID(), installedAt: new Date().toISOString() }) + "\n", { flag: "wx" });
         staged.push({ target: path.join(skillsDirectory, item.skillKey), stage, committed: false });
+        for (const entry of files) { const destination = path.join(stage, ...entry.name.split("/")); assertInside(stage, destination); if (entry.directory) await fs.mkdir(destination, { recursive: true }); else { await fs.mkdir(path.dirname(destination), { recursive: true }); await fs.writeFile(destination, entry.data, { flag: "wx" }); } }
+        await fs.writeFile(path.join(stage, ".yantu-platform-skill.json"), JSON.stringify({ schemaVersion: 1, source: "yantu-platform", skillKey: item.skillKey, skillVersionId: item.versionId ?? null, version: item.version ?? null, artifactSha256: item.artifactSha256, discoverable: !!metadata.description, installationId: randomUUID(), installedAt: new Date().toISOString() }) + "\n", { flag: "wx" });
       }
       for (const operation of staged) {
-        if (await exists(operation.target)) { operation.backup = path.join(skillsDirectory, `.yantu-backup-${randomUUID()}`); await fs.rename(operation.target, operation.backup); }
+        if (await exists(operation.target)) {
+          if (!approvedOverwrites.has(path.basename(operation.target))) throw new Error(`Skill 安装冲突：${path.basename(operation.target)}`);
+          if (!(await fs.lstat(operation.target)).isDirectory()) throw new Error(`Skill 目标不是普通目录：${operation.target}`);
+          operation.backup = path.join(skillsDirectory, `.yantu-backup-${randomUUID()}`); await fs.rename(operation.target, operation.backup); }
         await fs.rename(operation.stage, operation.target); operation.committed = true;
       }
     } catch (error) {
@@ -50,11 +67,11 @@ export function parseBundleDescriptor(value: Record<string, unknown>): BundleDes
   return { sha256: hash, items };
 }
 
-function normalizeSkillEntries(entries: ZipEntry[], skillKey: string): ZipEntry[] {
+function normalizeSkillEntries(entries: ZipEntry[]): ZipEntry[] {
   const files = entries.filter(entry => entry.name !== "/"); const first = files[0]?.name.split("/")[0]; const strip = first && files.every(entry => entry.name === `${first}/` || entry.name.startsWith(`${first}/`)) ? `${first}/` : "";
   return files.map(entry => ({ ...entry, name: strip ? entry.name.slice(strip.length) : entry.name })).filter(entry => entry.name.length > 0);
 }
 function assertHash(data: Buffer, expected: string, label: string): void { const actual = createHash("sha256").update(data).digest("hex"); if (actual.toLowerCase() !== expected.toLowerCase()) throw new Error(`${label} SHA-256 校验失败`); }
-function validateSkillKey(key: string): void { if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(key)) throw new Error(`Skill key 不安全: ${key}`); }
+function validateSkillKey(key: string): void { if (!validSkillKey(key)) throw new Error(`Skill key 不安全: ${key}`); }
 function assertInside(root: string, target: string): void { const relative = path.relative(root, target); if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("解压目标越界"); }
-async function exists(file: string): Promise<boolean> { try { await fs.access(file); return true; } catch { return false; } }
+async function exists(file: string): Promise<boolean> { try { await fs.lstat(file); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; return false; } }

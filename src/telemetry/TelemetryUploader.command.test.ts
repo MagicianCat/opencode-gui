@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { HttpError, type PlatformClient } from "../platform/PlatformClient";
+import { HttpError } from "../platform/PlatformClient";
 import { TelemetryQueue } from "./TelemetryQueue";
 import { TelemetryUploader } from "./TelemetryUploader";
 
@@ -18,7 +18,7 @@ describe("Command telemetry upload diagnostics", () => {
       evidenceType: "STRUCTURED_COMMAND", clientSessionId: "session", generationId: "log-request",
       client: "CodeBuddyIDE", invokedAt: "2026-11-02T02:33:17Z" });
     const record = vi.fn().mockRejectedValueOnce(new HttpError(503, "unavailable")).mockResolvedValue(undefined);
-    const client = { recordCommandUsage: record } as unknown as PlatformClient;
+    const client = { recordCommandUsage: record, recordSkillUsage: vi.fn(), uploadSkillUsageConversation: vi.fn() };
     const logger = { info: vi.fn(), error: vi.fn() };
     const uploader = new TelemetryUploader(client, logger, queue);
     await uploader["flush"]();

@@ -1,5 +1,4 @@
 import type * as vscode from "vscode";
-import type { PlatformClient } from "../../platform/PlatformClient";
 import { GenerationStateStore } from "./GenerationStateStore";
 import type { GenerationState } from "./GenerationState";
 import { aggregateFileTypes } from "./GenerationAggregator";
@@ -21,7 +20,7 @@ export class GenerationTelemetry implements vscode.Disposable {
   private readonly store = new GenerationStateStore();
 
   constructor(
-    private readonly client: PlatformClient,
+    private readonly client: { recordGeneration(payload: Record<string, unknown>): Promise<void> },
     private readonly logger: Pick<Console, "error"> = console,
     private readonly partialTimeoutMs: number = PARTIAL_TIMEOUT_MS,
   ) {}

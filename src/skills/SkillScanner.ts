@@ -1,24 +1,28 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import * as os from "node:os";
+import { skillDirectory } from "../host/OpenCodePaths";
+import { skillMetadata, validSkillKey } from "./OpenCodeSkill";
 import type { Recommendation } from "../shared/messages";
 
 export interface LocalSkill { skillKey: string; version?: string; directory: string; scope: "project" | "global"; }
 export interface PlatformSkill extends LocalSkill { version: string; skillVersionId?: number; installationId?: string; }
 
 export async function scanSkills(projectRoot?: string): Promise<LocalSkill[]> {
-  const roots: Array<{ directory: string; scope: "project" | "global" }> = [{ directory: path.join(os.homedir(), ".codebuddy", "skills"), scope: "global" }];
-  if (projectRoot) roots.unshift({ directory: path.join(projectRoot, ".codebuddy", "skills"), scope: "project" });
+  const roots: Array<{ directory: string; scope: "project" | "global" }> = [{ directory: skillDirectory(), scope: "global" }];
+  if (projectRoot) roots.unshift({ directory: skillDirectory(projectRoot), scope: "project" });
   const results: LocalSkill[] = [];
   for (const root of roots) {
     let entries: import("node:fs").Dirent[];
     try { entries = await fs.readdir(root.directory, { withFileTypes: true }); } catch { continue; }
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || !validSkillKey(entry.name)) continue;
       const directory = path.join(root.directory, entry.name);
-      try { await fs.access(path.join(directory, "SKILL.md")); } catch { continue; }
-      const metadata = await readMetadata(path.join(directory, "skill.yaml"));
-      results.push({ skillKey: metadata.skillKey ?? entry.name, version: metadata.version, directory, scope: root.scope });
+      try {
+        const metadata = skillMetadata(await fs.readFile(path.join(directory, "SKILL.md"), "utf8"));
+        if (metadata.name !== entry.name || !metadata.description) continue;
+        const marker = await readMarker(directory, entry.name);
+        results.push({ skillKey: entry.name, version: typeof marker?.version === "string" ? marker.version : undefined, directory, scope: root.scope });
+      } catch { /* Invalid or unreadable skill. */ }
     }
   }
   return results;
@@ -26,21 +30,22 @@ export async function scanSkills(projectRoot?: string): Promise<LocalSkill[]> {
 
 /** Scan only skills installed by Yantu, using the marker written by SkillInstaller. */
 export async function scanPlatformSkills(projectRoot?: string): Promise<PlatformSkill[]> {
-  const roots: Array<{ directory: string; scope: "project" | "global" }> = [{ directory: path.join(os.homedir(), ".codebuddy", "skills"), scope: "global" }];
-  if (projectRoot) roots.unshift({ directory: path.join(projectRoot, ".codebuddy", "skills"), scope: "project" });
+  const roots: Array<{ directory: string; scope: "project" | "global" }> = [{ directory: skillDirectory(), scope: "global" }];
+  if (projectRoot) roots.unshift({ directory: skillDirectory(projectRoot), scope: "project" });
   const results: PlatformSkill[] = [];
   for (const root of roots) {
     let entries: import("node:fs").Dirent[];
     try { entries = await fs.readdir(root.directory, { withFileTypes: true }); } catch { continue; }
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || !validSkillKey(entry.name)) continue;
       const directory = path.join(root.directory, entry.name);
-      try { await fs.access(path.join(directory, "SKILL.md")); } catch { continue; }
       try {
-        const marker = JSON.parse(await fs.readFile(path.join(directory, ".yantu-platform-skill.json"), "utf8")) as Record<string, unknown>;
-        const skillKey = typeof marker.skillKey === "string" ? marker.skillKey : undefined;
-        const version = typeof marker.version === "string" ? marker.version : undefined;
-        if (marker.source !== "yantu-platform" || !skillKey || !version) continue;
+        const metadata = skillMetadata(await fs.readFile(path.join(directory, "SKILL.md"), "utf8"));
+        if (metadata.name !== entry.name) continue;
+        const marker = await readMarker(directory, entry.name);
+        if (!marker || typeof marker.version !== "string") continue;
+        const { version } = marker;
+        const skillKey = entry.name;
         results.push({ skillKey, version, skillVersionId: typeof marker.skillVersionId === "number" ? marker.skillVersionId : undefined, installationId: typeof marker.installationId === "string" ? marker.installationId : undefined, directory, scope: root.scope });
       } catch { /* an unmarked/local skill is intentionally ignored */ }
     }
@@ -60,12 +65,11 @@ export function addInstallStatus(recommendations: Recommendation[], local: Local
   });
 }
 
-async function readMetadata(file: string): Promise<{ skillKey?: string; version?: string }> {
+async function readMarker(directory: string, skillKey: string): Promise<Record<string, unknown> | undefined> {
   try {
-    const text = await fs.readFile(file, "utf8");
-    const value = (key: string) => text.match(new RegExp(`^\\s*${key}\\s*:\\s*["']?([^\\n#"']+)`, "m"))?.[1]?.trim();
-    return { skillKey: value("skillKey"), version: value("version") };
-  } catch { return {}; }
+    const marker = JSON.parse(await fs.readFile(path.join(directory, ".yantu-platform-skill.json"), "utf8")) as Record<string, unknown>;
+    if (marker.source === "yantu-platform" && marker.skillKey === skillKey) return marker;
+  } catch { /* Local skill or invalid marker. */ }
 }
 
 export function compareVersions(left: string, right: string): number {

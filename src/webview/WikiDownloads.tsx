@@ -30,7 +30,7 @@ export function citedWikiDocuments(markdown: string): WikiDocument[] {
   });
   return [...found.values()];
 }
-export function WikiDownloads(props: { content: string; expanded: boolean; onToggle: () => void }) {
+export function WikiDownloads(props: { disabled?: boolean; content: string; expanded: boolean; onToggle: () => void }) {
   const documents = createMemo(() => citedWikiDocuments(props.content));
   createEffect(() => {
     for (const document of documents()) {
@@ -53,7 +53,7 @@ export function WikiDownloads(props: { content: string; expanded: boolean; onTog
         <label><input type="checkbox" checked={selected().includes(document.id)} onChange={() => toggle(document.id)} />{wikiTitles()[document.id] ?? (document.title.startsWith("Wiki 文档 #") ? "正在读取文档名称…" : document.title)}</label>
         <button onClick={() => vscode.postMessage({ type: "download-wiki", documentIds: [document.id] })}>下载</button>
       </div>}</For>
-      <button class="primary compact" disabled={!selected().length} onClick={() => vscode.postMessage({ type: "download-wiki", documentIds: selected().slice(0, 20) })}>一键下载（{selected().length}）</button>
+      <button class="primary compact" disabled={props.disabled || !selected().length} onClick={() => vscode.postMessage({ type: "download-wiki", documentIds: selected().slice(0, 20) })}>一键下载（{selected().length}）</button>
       <Show when={documents().length > 20}><small>每次最多选择 20 篇文档</small></Show>
       </Show>
     </section>

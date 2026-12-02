@@ -1,35 +1,31 @@
-# 研途助手 CodeBuddy 扩展
+# 研途助手 OpenCode
 
-CodeBuddy IDE 左侧边栏中的公司内部研发助手。扩展通过平台 Agent 提供流式对话和 Skill 推荐，可识别项目及全局已安装的 Skill，并安全下载、校验和安装缺失项。
+研途助手在 VS Code 的侧边栏连接研枢平台。登录后可以流式问答、查看历史会话、安装推荐 Skill、下载引用的 Wiki 文档和安装 ASDM 工具包。OpenCode 在项目或用户配置目录读取安装后的资源。
 
-## 本地开发
+## macOS 安装
 
-要求 Node.js 20 或 22、pnpm 10.13.1。
+在 VS Code 1.85 或更新版本打开命令面板，选择 **Extensions: Install from VSIX…**，然后选择对应架构的 VSIX。也可以运行：
 
-```bash
-pnpm install --frozen-lockfile
-pnpm build
-pnpm test
-pnpm test:integration
-pnpm package
+```sh
+code --install-extension ./release/macos/yantu-assistant-opencode-0.5.13-darwin-arm64.vsix
 ```
 
-默认连接：
+打开本地项目，点击活动栏的 **研途助手**，使用浏览器完成飞书设备码授权。本地构建默认连接 `http://127.0.0.1:8090/api/v1` 和 `http://127.0.0.1:5173`，可以在 VS Code 用户设置中用 `yantuOpenCode.apiBaseUrl` 和 `yantuOpenCode.webBaseUrl` 覆盖。服务端构建使用 `config/environments/server.json`。
 
-- API：`http://10.154.76.195/api/v1`
-- Web：`http://10.154.76.195`
+## 验证资源
 
-可以通过 CodeBuddy 设置中的 `yantuAssistant.apiBaseUrl` 和 `yantuAssistant.webBaseUrl` 覆盖。
+- 项目 Skill 位于 `.opencode/skills/<id>/SKILL.md`。全局 Skill 位于 `~/.config/opencode/skills/<id>/SKILL.md`，配置了 `XDG_CONFIG_HOME` 时使用其下的 `opencode/skills`。在项目目录运行 `opencode debug skill` 可检查发现结果。
+- ASDM 安装保留包内 `.asdm/` 文件，并在 `.opencode/commands/` 生成包含 action 正文的命令。重新打开 OpenCode，在输入区键入 `/` 查看命令，也可以运行 `opencode debug config` 查看模板。
+- Wiki 单篇保存为 Markdown，批量最多 20 篇并保存为 ZIP。
+- VSIX 的宿主是 VS Code。OpenCode CLI 或 Desktop 可读取安装的资源，侧边栏由编辑器加载。资源发现验证使用 OpenCode 1.18.25。
 
-## 安全边界
+## 本地构建
 
-- refresh token 仅保存在 ExtensionContext SecretStorage，access token 仅驻留 Extension Host 内存。
-- Webview 不接收 Token，也不直接访问平台 API。
-- 不向平台发送编辑器内容、代码文件或本地 Skill 清单。
-- Skill Bundle 和内层 Artifact 均校验 SHA-256，并拒绝路径穿越、绝对路径、符号链接、重复路径和超限 ZIP。
+```sh
+pnpm install --frozen-lockfile
+pnpm test
+mkdir -p release/macos
+YANTU_BUILD_PROFILE=local pnpm package --no-dependencies --target darwin-arm64 -o release/macos/yantu-assistant-opencode-0.5.13-darwin-arm64.vsix
+```
 
-## 后端接口依赖
-
-IDE 登录使用 `/auth/ide/authorizations` 与 `/auth/ide/token`；安装使用 Agent Run Bundle 的 `skillKeys`、`artifactFileName` 和 `artifactSha256`。这些接口需与平台后端同步发布。
-
-本项目基于 MIT 许可的 `saffron-health/opencode-gui` 改造，保留原许可证与著作权声明。
+Apple Silicon 使用 `darwin-arm64`，Intel Mac 使用 `darwin-x64`。

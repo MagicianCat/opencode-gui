@@ -9,6 +9,6 @@ const noopVscode = {
   postMessage: (_message: WebviewMessage) => {},
 };
 
-const jetBrainsHost = (window as Window & { yantuHost?: YantuVsCodeApi }).yantuHost;
+const jetBrainsHost = typeof window === "undefined" ? undefined : (window as Window & { yantuHost?: YantuVsCodeApi }).yantuHost;
 
 export const vscode = jetBrainsHost ?? (hasVscodeApi ? acquireVsCodeApi!() : noopVscode);

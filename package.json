@@ -1,7 +1,7 @@
 {
-  "name": "yantu-assistant",
-  "displayName": "研途助手",
-  "description": "连接内部研发助手平台的 CodeBuddy IDE 对话扩展",
+  "name": "yantu-assistant-opencode",
+  "displayName": "研途助手 OpenCode",
+  "description": "连接研枢平台的 OpenCode 资源与对话扩展",
   "version": "0.5.13",
   "publisher": "skill-platform",
   "icon": "media/logo.png",
@@ -10,61 +10,49 @@
     "url": "https://github.com/MagicianCat/opencode-gui.git"
   },
   "engines": {
-    "vscode": "^1.74.0"
+    "vscode": "^1.85.0"
   },
   "categories": [
     "Other",
     "AI"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onView:yantu-assistant-opencode.chatView"
   ],
   "main": "./dist/extension.js",
   "contributes": {
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "yantu-assistant",
+          "id": "yantu-assistant-opencode",
           "title": "研途助手",
           "icon": "media/icon.svg"
         }
       ]
     },
     "views": {
-      "yantu-assistant": [
+      "yantu-assistant-opencode": [
         {
           "type": "webview",
-          "id": "yantu-assistant.chatView",
+          "id": "yantu-assistant-opencode.chatView",
           "name": "研途助手"
         }
       ]
     },
     "configuration": {
-      "title": "研途助手",
+      "title": "研途助手 OpenCode",
       "properties": {
-        "yantuAssistant.apiBaseUrl": {
+        "yantuOpenCode.apiBaseUrl": {
           "type": "string",
           "scope": "machine",
           "default": "",
           "description": "研发助手平台 API 地址；留空时使用当前构建环境配置"
         },
-        "yantuAssistant.webBaseUrl": {
+        "yantuOpenCode.webBaseUrl": {
           "type": "string",
           "scope": "machine",
           "default": "",
           "description": "研发助手平台网页地址；留空时使用当前构建环境配置"
-        },
-        "yantuAssistant.telemetryHookCompatibilityMode": {
-          "type": "boolean",
-          "scope": "machine",
-          "default": false,
-          "description": "启用旧版 CodeBuddy Hook 采样兼容层；通常无需开启"
-        },
-        "yantuAssistant.structuredTelemetryEnabled": {
-          "type": "boolean",
-          "scope": "machine",
-          "default": true,
-          "description": "启用 CodeBuddy 结构化会话校准；关闭后仅使用实时日志采样"
         }
       }
     }
@@ -86,12 +74,7 @@
     "test:integration:compile": "tsc -p tsconfig.integration.json",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
-    "dev:codebuddy-bypass:install": "node local-dev-bypass/codebuddy-hook-bypass.mjs install",
-    "dev:codebuddy-bypass:uninstall": "node local-dev-bypass/codebuddy-hook-bypass.mjs uninstall",
-    "dev:codebuddy-bypass:status": "node local-dev-bypass/codebuddy-hook-bypass.mjs status",
-    "test:codebuddy-bypass": "node --test local-dev-bypass/codebuddy-hook-bypass.test.mjs",
     "package": "vsce package",
-    "package:windows": "node scripts/build-windows-package.mjs",
     "publish": "vsce publish --skip-duplicate --no-dependencies && source .env && ovsx publish -p \"$OPEN_VSX_KEY\" --no-dependencies",
     "publish:pre": "vsce publish --pre-release --no-dependencies && source .env && ovsx publish --pre-release -p \"$OPEN_VSX_KEY\" --no-dependencies",
     "google-login": "gcloud auth application-default login"

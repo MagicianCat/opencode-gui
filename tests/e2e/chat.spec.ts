@@ -9,6 +9,7 @@ test("renders login and authenticated chat vertical slice", async ({ page }) => 
   await expect(page.getByText("连接研发助手平台")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new MessageEvent("message", { data: { type: "state", authenticated: true, osType: "MACOS", sessions: [], messages: [{ id: "1", role: "assistant", content: "欢迎使用 **研途助手**" }], tools: [{ callId: "1", name: "工具调用", status: "completed" }], recommendations: [{ skillKey: "springboot-tdd", name: "Spring Boot TDD", version: "1.0.0", status: "missing", reason: "适合当前项目" }], running: false, connection: "closed", currentRunKey: "run-1" } })));
   await expect(page.getByText("工具调用")).toHaveCount(0);
+  await page.getByRole("button", { name: /推荐 Skill/ }).click();
   await expect(page.getByText("Spring Boot TDD")).toBeVisible();
   await expect(page.getByText("未安装")).toBeVisible();
   await page.getByPlaceholder("向研途助手提问…").fill("推荐测试 Skill");

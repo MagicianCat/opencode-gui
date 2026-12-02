@@ -1,85 +1,192 @@
-import { randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
+import { promises as fs, lstatSync, readFileSync } from "node:fs";
 import * as path from "node:path";
+import { z } from "zod/v4";
+import { realDirectory } from "../host/OpenCodePaths";
+import { renderAsdmCommand } from "./AsdmCommandRenderer";
 import { readSafeZip } from "./SafeZip";
-import { ensureProjectIgnored } from "./ProjectGitignore";
+
+const manifestPath = ".asdm/.yantu-opencode-command-manifest.json";
+const markerPath = ".asdm/.yantu-platform-asdm.json";
+const commandRoot = ".opencode/commands";
+const Asset = z.object({ files: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/)), commands: z.record(z.string(), z.string()) });
+const Manifest = z.object({ version: z.literal(1), assets: z.record(z.string().regex(/^[1-9]\d*$/), Asset) });
+type Manifest = z.infer<typeof Manifest>;
+type Status = "installed" | "partial" | "conflict";
+
+function managedPath(name: string): boolean {
+  return name !== manifestPath && name !== markerPath &&
+    (name.startsWith(".asdm/") || name.startsWith(commandRoot + "/")) &&
+    name.split("/").every(part => part && part !== "." && part !== ".." && !/[\\:\u0000]/.test(part));
+}
+
+function readManifest(root: string): Manifest {
+  try {
+    if (!lstatSync(path.join(root, ".asdm")).isDirectory()) throw new Error("ASDM 目录无效");
+    const file = path.join(root, manifestPath);
+    if (!lstatSync(file).isFile()) throw new Error("ASDM 清单无效");
+    const manifest = Manifest.parse(JSON.parse(readFileSync(file, "utf8")));
+    for (const asset of Object.values(manifest.assets)) {
+      if (!Object.keys(asset.files).every(managedPath) ||
+          !Object.values(asset.commands).every(name => name.startsWith(commandRoot + "/") && hasOwn(asset.files, name))) {
+        throw new Error("ASDM 清单路径无效");
+      }
+    }
+    return manifest;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return { version: 1, assets: {} };
+  }
+}
+
+function hasOwn(object: object, key: string): boolean { return Object.prototype.hasOwnProperty.call(object, key); }
+
+function hash(bytes: Buffer): string { return createHash("sha256").update(bytes).digest("hex"); }
+
+async function readTarget(root: string, relative: string): Promise<Buffer | undefined> {
+  const target = path.join(root, relative);
+  await realDirectory(root, path.dirname(target));
+  try {
+    const info = await fs.lstat(target);
+    if (!info.isFile()) throw new Error(`安装目标不是普通文件：${relative}`);
+    return await fs.readFile(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
 
 export class AsdmInstaller {
-  async ensureIgnored(projectRoot: string): Promise<void> { await ensureProjectIgnored(projectRoot, ".asdm"); }
-  async install(archive: Buffer, projectRoot: string, assetId: number): Promise<void> {
-    const entries = readSafeZip(archive);
-    const roots = new Set(entries.map(entry => {
-      const parts = entry.name.split("/");
-      const index = parts.indexOf(".asdm");
-      return index < 0 ? null : parts.slice(0, index).join("/");
-    }).filter((root): root is string => root !== null));
-    if (roots.size === 0) throw new Error("工具包中没有 .asdm 文件夹");
-    if (roots.size > 1) throw new Error("工具包中存在多个 .asdm 文件夹，无法确定安装内容");
-    const root = [...roots][0];
-    const prefix = `${root ? `${root}/` : ""}.asdm/`;
-    const files = entries.filter(entry => entry.name.startsWith(prefix) && !entry.directory);
-    if (!files.length) throw new Error("工具包中的 .asdm 文件夹为空");
-    const actions: Array<{ toolset: string; filename: string }> = [];
-    for (const entry of files) {
-      const relative = entry.name.slice(prefix.length);
-      const parts = relative.split("/");
-      if (parts.length !== 4 || parts[0] !== "toolsets" || parts[2] !== "actions" || !parts[3]?.endsWith(".md")) continue;
-      actions.push({ toolset: parts[1]!, filename: parts[3] });
-    }
-    actions.sort((a, b) => a.filename.localeCompare(b.filename) || a.toolset.localeCompare(b.toolset));
-    const commands = new Map<string, string>();
-    for (const action of actions) {
-      let name = action.filename;
-      if (commands.has(name)) name = `${action.toolset}-${action.filename}`;
-      let index = 2;
-      while (commands.has(name)) name = `${action.toolset}-${index++}-${action.filename}`;
-      commands.set(name, `@.asdm/toolsets/${action.toolset}/actions/${action.filename}`);
-    }
-    const commandsRoot = path.join(projectRoot, ".codebuddy", "commands");
-    const codebuddyRoot = path.dirname(commandsRoot);
-    const target = path.join(projectRoot, ".asdm");
-    const stage = path.join(projectRoot, `.yantu-asdm-stage-${randomUUID()}`);
-    const backup = path.join(projectRoot, `.yantu-asdm-backup-${randomUUID()}`);
-    const commandStage = path.join(codebuddyRoot, `.yantu-commands-stage-${randomUUID()}`);
-    const commandBackup = path.join(codebuddyRoot, `.yantu-commands-backup-${randomUUID()}`);
-    let backedUp = false, commandsBackedUp = false;
-    let installedTarget = false, installedCommands = false;
-    let committed = false;
-    try {
-      await fs.mkdir(stage);
-      for (const entry of files) {
-        const relative = entry.name.slice(prefix.length);
-        if (relative.split("/").some(part => !part || part === "." || part === "..")) throw new Error(`ZIP 路径不安全: ${entry.name}`);
-        const destination = path.join(stage, ...relative.split("/"));
-        await fs.mkdir(path.dirname(destination), { recursive: true });
-        await fs.writeFile(destination, entry.data, { flag: "wx" });
+  async status(root: string): Promise<Record<string, Status>> {
+    const manifest = readManifest(root);
+    const statuses: Record<string, Status> = {};
+    for (const [id, asset] of Object.entries(manifest.assets)) {
+      let state: Status = "installed";
+      for (const [name, expected] of Object.entries(asset.files)) {
+        const bytes = await readTarget(root, name).catch(() => null);
+        if (bytes === null || (bytes && hash(bytes) !== expected)) { state = "conflict"; break; }
+        if (!bytes) state = "partial";
       }
-      await fs.writeFile(path.join(stage, ".yantu-platform-asdm.json"), JSON.stringify({ assetId, installedAt: new Date().toISOString() }), { flag: "wx" });
-      await fs.mkdir(codebuddyRoot, { recursive: true });
-      await fs.mkdir(commandStage);
-      for (const [name, content] of commands) await fs.writeFile(path.join(commandStage, name), content, { flag: "wx" });
-      try { await fs.lstat(target); await fs.rename(target, backup); backedUp = true; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      await fs.rename(stage, target);
-      installedTarget = true;
-      try { await fs.lstat(commandsRoot); await fs.rename(commandsRoot, commandBackup); commandsBackedUp = true; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      await fs.rename(commandStage, commandsRoot);
-      installedCommands = true;
-      committed = true;
+      statuses[id] = state;
+    }
+    return statuses;
+  }
+
+  async install(
+    archive: Buffer, projectRoot: string, assetId: number,
+    confirm: (commands: string[], fileCount: number) => Promise<boolean> = async () => true,
+  ): Promise<string[] | undefined> {
+    const entries = readSafeZip(archive);
+    const roots = new Set(entries.flatMap(entry => {
+      const index = entry.name.split("/").indexOf(".asdm");
+      return index < 0 ? [] : [entry.name.split("/").slice(0, index + 1).join("/") + "/"];
+    }));
+    if (roots.size !== 1) throw new Error("工具包必须包含唯一的 .asdm 根目录");
+    const prefix = [...roots][0]!;
+    const manifest = readManifest(projectRoot);
+    const id = String(assetId);
+    const previous = manifest.assets[id];
+    const files = new Map<string, Buffer>();
+    const commands: Record<string, string> = {};
+    const owners = Object.entries(manifest.assets).filter(([key]) => key !== id);
+    const occupied = new Set(owners.flatMap(([, asset]) => Object.values(asset.commands).map(name => name.toLowerCase())));
+    for (const entry of entries) {
+      if (entry.directory || !entry.name.startsWith(prefix)) continue;
+      const relative = `.asdm/${entry.name.slice(prefix.length)}`;
+      if (!managedPath(relative)) throw new Error(`工具包路径无效：${relative}`);
+      files.set(relative, entry.data);
+    }
+    for (const [relative, bytes] of [...files].sort(([a], [b]) => a.localeCompare(b))) {
+      const match = /^\.asdm\/toolsets\/([^/]+)\/actions\/([^/]+)\.md$/.exec(relative);
+      if (!match) continue;
+      const [, toolset, action] = match;
+      if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(toolset!) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(action!)) {
+        throw new Error(`ASDM 命令名无效：${relative}`);
+      }
+      const available = async (name: string) => !occupied.has(name.toLowerCase()) &&
+        (!await readTarget(projectRoot, name) || hasOwn(previous?.files ?? {}, name));
+      let name = previous?.commands[relative] ?? `${commandRoot}/${action}.md`;
+      if (!await available(name)) name = `${commandRoot}/${toolset}-${action}.md`;
+      if (!await available(name)) throw new Error(`ASDM 命令重名：${name}`);
+      occupied.add(name.toLowerCase());
+      commands[relative] = name;
+      files.set(name, renderAsdmCommand(toolset!, action!, bytes));
+    }
+    if (!Object.keys(commands).length) throw new Error("工具包没有可安装的 ASDM action");
+
+    const changes = new Map<string, { before?: Buffer; after?: Buffer }>();
+    for (const name of new Set([...files.keys(), ...Object.keys(previous?.files ?? {})])) {
+      const before = await readTarget(projectRoot, name);
+      const after = files.get(name);
+      const expected = previous?.files[name];
+      const shared = owners.some(([, asset]) => hasOwn(asset.files, name));
+      if (shared && !after) continue;
+      if (before && before.equals(after ?? Buffer.alloc(0)) && after) continue;
+      if (shared || (before && hash(before) !== expected)) throw new Error(`ASDM 安装冲突：${name}`);
+      if (before || after) changes.set(name, { before, after });
+    }
+    manifest.assets[id] = { files: Object.fromEntries([...files].map(([name, bytes]) => [name, hash(bytes)])), commands };
+    const commandNames = Object.values(commands).map(name => path.basename(name, ".md"));
+    const oldManifest = await readTarget(projectRoot, manifestPath);
+    const oldMarker = await readTarget(projectRoot, markerPath);
+    if (oldMarker && !oldManifest) {
+      const legacy = z.object({ assetId: z.number().int().positive(), installedAt: z.string() })
+        .safeParse(JSON.parse(oldMarker.toString("utf8")));
+      if (!legacy.success) throw new Error(`ASDM 安装冲突：${markerPath}`);
+    }
+    changes.set(markerPath, { before: oldMarker, after: Buffer.from(JSON.stringify({ assetIds: Object.keys(manifest.assets).map(Number) })) });
+    changes.set(manifestPath, { before: oldManifest, after: Buffer.from(JSON.stringify(manifest, null, 2)) });
+    if (!await confirm(commandNames, files.size)) return undefined;
+
+    const stage = await fs.mkdtemp(path.join(projectRoot, ".yantu-asdm-stage-"));
+    const committed: Array<{ target: string; backup?: string; created: boolean }> = [];
+    const directories: string[] = [];
+    let preserveStage = false;
+    try {
+      let index = 0;
+      for (const change of changes.values()) {
+        if (change.after) await fs.writeFile(path.join(stage, `${index}.new`), change.after, { flag: "wx" });
+        index++;
+      }
+      index = 0;
+      for (const [name, { before, after }] of changes) {
+        const current = await readTarget(projectRoot, name);
+        if (before ? !current?.equals(before) : current) throw new Error(`安装期间文件发生变化：${name}`);
+        const target = path.join(projectRoot, name);
+        const createdParent = await fs.mkdir(path.dirname(target), { recursive: true });
+        if (createdParent) {
+          for (let dir = path.dirname(target); ; dir = path.dirname(dir)) {
+            directories.push(dir);
+            if (dir === createdParent) break;
+          }
+        }
+        const backup = before ? path.join(stage, `${index}.old`) : undefined;
+        if (backup) await fs.rename(target, backup);
+        const operation = { target, backup, created: false };
+        committed.push(operation);
+        if (after) {
+          await fs.link(path.join(stage, `${index}.new`), target);
+          operation.created = true;
+        }
+        index++;
+      }
     } catch (error) {
-      if (installedCommands) await fs.rm(commandsRoot, { recursive: true, force: true });
-      if (commandsBackedUp) await fs.rename(commandBackup, commandsRoot);
-      if (installedTarget) await fs.rm(target, { recursive: true, force: true });
-      if (backedUp) await fs.rename(backup, target);
+      const failures: unknown[] = [];
+      for (const operation of committed.reverse()) {
+        try {
+          if (operation.created) await fs.unlink(operation.target);
+          if (operation.backup) await fs.link(operation.backup, operation.target);
+        } catch (rollbackError) { failures.push(rollbackError); }
+      }
+      for (const directory of directories.sort((a, b) => b.length - a.length)) await fs.rmdir(directory).catch(() => {});
+      if (failures.length) {
+        preserveStage = true;
+        throw new Error(`ASDM 安装回滚未完成，备份留在 ${stage}`);
+      }
       throw error;
     } finally {
-      if (!committed) await fs.rm(stage, { recursive: true, force: true });
-      if (!committed) await fs.rm(commandStage, { recursive: true, force: true });
+      if (!preserveStage) await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
     }
-    if (backedUp) await fs.rm(backup, { recursive: true, force: true }).catch(() => { /* Installation succeeded; stale backup is recoverable. */ });
-    if (commandsBackedUp) await fs.rm(commandBackup, { recursive: true, force: true }).catch(() => { /* Installation succeeded; stale backup is recoverable. */ });
-    await ensureProjectIgnored(projectRoot, ".asdm");
-    await ensureProjectIgnored(projectRoot, ".codebuddy");
+    return commandNames;
   }
 }

@@ -18,7 +18,8 @@ playwright.config.ts
 tsconfig.integration.json
 *.tsbuildinfo
 src/**
-resources/codebuddy-plugin/.plugins-cache.json
+resources/**
+**/.DS_Store
 local-dev-bypass/**
 windows-installer/**
 scripts/**

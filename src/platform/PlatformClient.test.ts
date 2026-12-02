@@ -11,7 +11,7 @@ class MemorySecrets {
 describe("PlatformClient", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
   it("stores only refresh token and sends authoritative environment", async () => {
-    const secrets = new MemorySecrets(); secrets.values.set("yantuAssistant.refreshToken", "refresh-1");
+    const secrets = new MemorySecrets(); secrets.values.set("yantuOpenCode.refreshToken", "refresh-1");
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(response({ accessToken: "access-1", refreshToken: "refresh-2" }))
       .mockResolvedValueOnce(response({ runKey: "run-1", status: "QUEUED" }, 202));
@@ -19,19 +19,19 @@ describe("PlatformClient", () => {
     const client = new PlatformClient({ apiBaseUrl: () => "http://localhost/api/v1/", secrets });
     const run = await client.sendMessage("session-1", "hello", "LINUX");
     expect(run.runKey).toBe("run-1");
-    expect(secrets.values.get("yantuAssistant.refreshToken")).toBe("refresh-2");
+    expect(secrets.values.get("yantuOpenCode.refreshToken")).toBe("refresh-2");
     const request = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(request[0]).toBe("http://localhost/api/v1/agent/sessions/session-1/messages");
-    expect(JSON.parse(String(request[1].body))).toEqual({ content: "hello", context: { platform: "CODEBUDDY", osType: "LINUX" } });
+    expect(JSON.parse(String(request[1].body))).toEqual({ content: "hello", context: { platform: "OPENCODE", osType: "LINUX" } });
   });
   it("refreshes exactly once after 401", async () => {
-    const secrets = new MemorySecrets(); secrets.values.set("yantuAssistant.refreshToken", "refresh");
+    const secrets = new MemorySecrets(); secrets.values.set("yantuOpenCode.refreshToken", "refresh");
     const fetchMock = vi.fn().mockResolvedValueOnce(response({ accessToken: "expired" })).mockResolvedValueOnce(response({}, 401)).mockResolvedValueOnce(response({ accessToken: "fresh" })).mockResolvedValueOnce(response([]));
     vi.stubGlobal("fetch", fetchMock); const client = new PlatformClient({ apiBaseUrl: () => "http://localhost/api/v1", secrets });
     await expect(client.sessions()).resolves.toEqual([]); expect(fetchMock).toHaveBeenCalledTimes(4);
   });
   it("normalizes nested create response and restores run history", async () => {
-    const secrets = new MemorySecrets(); secrets.values.set("yantuAssistant.refreshToken", "refresh");
+    const secrets = new MemorySecrets(); secrets.values.set("yantuOpenCode.refreshToken", "refresh");
     const fetchMock = vi.fn().mockResolvedValueOnce(response({ accessToken: "access" })).mockResolvedValueOnce(response({ session: { sessionKey: "session-1", title: "New" }, messages: [], latestRun: null, latestRecommendation: null })).mockResolvedValueOnce(response({ session: { sessionKey: "session-1" }, messages: [{ sequenceNo: 1, role: "USER", content: "hello", runKey: "run-1" }], latestRun: { runKey: "run-1", status: "RUNNING" }, latestRecommendation: { items: [{ skillKey: "tdd" }] } })).mockResolvedValueOnce(response(undefined, 204));
     vi.stubGlobal("fetch", fetchMock); const client = new PlatformClient({ apiBaseUrl: () => "http://localhost/api/v1", secrets });
     await expect(client.createSession("MACOS")).resolves.toMatchObject({ sessionKey: "session-1" });
@@ -39,7 +39,7 @@ describe("PlatformClient", () => {
     await client.cancelRun("run-1"); expect(fetchMock.mock.calls[3]?.[0]).toBe("http://localhost/api/v1/agent/runs/run-1:cancel");
   });
   it("keeps each historical recommendation bound to its originating run", async () => {
-    const secrets = new MemorySecrets(); secrets.values.set("yantuAssistant.refreshToken", "refresh");
+    const secrets = new MemorySecrets(); secrets.values.set("yantuOpenCode.refreshToken", "refresh");
     const fetchMock = vi.fn().mockResolvedValueOnce(response({ accessToken: "access" })).mockResolvedValueOnce(response({
       messages: [
         { sequenceNo: 1, role: "ASSISTANT", content: "first", runKey: "run-1", recommendation: { items: [{ skillKey: "skill-one" }] } },
@@ -61,14 +61,42 @@ describe("PlatformClient", () => {
     await expect(client.restore()).rejects.toThrow(/HTTPS/); expect(get).not.toHaveBeenCalled(); expect(fetchMock).not.toHaveBeenCalled();
   });
   it("checks platform skill updates in one request and creates an update bundle", async () => {
-    const secrets = new MemorySecrets(); secrets.values.set("yantuAssistant.refreshToken", "refresh");
+    const secrets = new MemorySecrets(); secrets.values.set("yantuOpenCode.refreshToken", "refresh");
     const fetchMock = vi.fn().mockResolvedValueOnce(response({ accessToken: "access" })).mockResolvedValueOnce(response({ items: [{ skillKey: "brainstorming", displayName: "头脑风暴", latestVersionId: 42, latestVersion: "2.0.0" }] })).mockResolvedValueOnce(response({ id: 9, status: "AVAILABLE", items: [] }));
     vi.stubGlobal("fetch", fetchMock); const client = new PlatformClient({ apiBaseUrl: () => "http://localhost/api/v1", secrets });
     await expect(client.checkSkillUpdates("MACOS", ["brainstorming"])).resolves.toEqual([{ skillKey: "brainstorming", displayName: "头脑风暴", latestVersionId: 42, latestVersion: "2.0.0" }]);
     await client.createSkillUpdateBundle("MACOS", [42]);
     expect(fetchMock.mock.calls[1]?.[0]).toBe("http://localhost/api/v1/skill-updates:check");
-    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ platform: "CODEBUDDY", osType: "MACOS", skillKeys: ["brainstorming"] });
-    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({ platform: "CODEBUDDY", osType: "MACOS", rootVersionIds: [42], includeDependencies: true });
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ platform: "OPENCODE", osType: "MACOS", skillKeys: ["brainstorming"] });
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({ platform: "OPENCODE", osType: "MACOS", rootVersionIds: [42], includeDependencies: true });
+  });
+  it("requests the OpenCode recommendation bundle and rejects non-ZIP content", async () => {
+    const secrets = new MemorySecrets();
+    secrets.values.set("yantuOpenCode.refreshToken", "refresh");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ accessToken: "access" }))
+      .mockResolvedValueOnce(response({ id: 9, platform: "OPENCODE", osType: "MACOS", resultStatus: "PARTIAL" }))
+      .mockResolvedValueOnce(new Response("<html>service unavailable</html>"));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new PlatformClient({ apiBaseUrl: () => "http://localhost/api/v1", secrets });
+    await expect(client.createBundle("run-1", "MACOS", ["sample"])).resolves.toMatchObject({ id: 9, resultStatus: "PARTIAL" });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("http://localhost/api/v1/agent/runs/run-1/bundle");
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ platform: "OPENCODE", osType: "MACOS", skillKeys: ["sample"] });
+    await expect(client.downloadBundle(9)).rejects.toThrow("ZIP");
+  });
+  it("validates Wiki output before returning bytes", async () => {
+    const secrets = new MemorySecrets();
+    secrets.values.set("yantuOpenCode.refreshToken", "refresh");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ accessToken: "access" }))
+      .mockResolvedValueOnce(new Response("# 设计", { headers: { "content-type": "text/markdown; charset=UTF-8" } }))
+      .mockResolvedValueOnce(new Response("<html>login</html>", { headers: { "content-type": "text/plain" } }))
+      .mockResolvedValueOnce(new Response("oversized", { headers: { "content-type": "text/markdown", "content-length": "52428801" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new PlatformClient({ apiBaseUrl: () => "http://localhost/api/v1", secrets });
+    expect((await client.downloadWikiDocument(1)).toString()).toBe("# 设计");
+    await expect(client.downloadWikiDocument(2)).rejects.toThrow("HTML");
+    await expect(client.downloadWikiDocument(3)).rejects.toThrow("体积");
   });
 });
 function response(body: unknown, status = 200): Response { return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } }); }
