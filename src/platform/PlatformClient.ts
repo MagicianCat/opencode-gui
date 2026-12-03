@@ -195,6 +195,26 @@ export class PlatformClient {
     const response = await this.authorizedFetch(`/bundles/${encodeURIComponent(String(id))}/download`, { signal: AbortSignal.timeout(120000) });
     return zipDownload(response);
   }
+  async telemetryAccount(): Promise<string> {
+    await this.authorizationHeader();
+    return this.tokenSubject();
+  }
+
+  private tokenSubject(): string {
+    const payload = this.accessToken?.split(".")[1] ?? "";
+    try {
+      const { sub } = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+      if (typeof sub === "string" && /^\d+$/.test(sub)) return sub;
+    } catch { /* invalid token */ }
+    throw new HttpError(401, "无法识别遥测账号");
+  }
+
+  async postTelemetry(account: string, route: "generations" | "skill-usage-events" | "command-usage-events",
+    body: object, signal: AbortSignal): Promise<void> {
+    const response = await this.authorizedFetch(`/telemetry/${route}`, { ...this.jsonInit("POST", body), signal }, account);
+    await response.body?.cancel();
+  }
+
   async authorizationHeader(): Promise<Record<string, string>> {
     this.baseUrl();
     if (!this.accessToken && !(await this.restore())) throw new HttpError(401, "未登录");
@@ -214,10 +234,11 @@ export class PlatformClient {
     if (response.status === 204) return undefined;
     return response.json();
   }
-  private async authorizedFetch(path: string, init: RequestInit): Promise<Response> {
+  private async authorizedFetch(path: string, init: RequestInit, expectedAccount?: string): Promise<Response> {
     if (!this.accessToken && !(await this.restore())) throw new HttpError(401, "未登录");
     const epoch = this.authEpoch;
     const tokenUsed = this.accessToken;
+    if (expectedAccount && expectedAccount !== this.tokenSubject()) throw new HttpError(401, "遥测账号已变化");
     let response = await fetch(this.url(path), this.withAuth(init));
     if (response.status === 401) {
       if (epoch !== this.authEpoch) throw new HttpError(401, "登录状态已变化");
@@ -228,6 +249,7 @@ export class PlatformClient {
         await this.refresh(token);
       } else await response.body?.cancel();
       if (epoch !== this.authEpoch) throw new HttpError(401, "登录状态已变化");
+      if (expectedAccount && expectedAccount !== this.tokenSubject()) throw new HttpError(401, "遥测账号已变化");
       response = await fetch(this.url(path), this.withAuth(init));
     }
     if (!response.ok) throw await toHttpError(response);

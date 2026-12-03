@@ -34,8 +34,7 @@ export class SkillInstaller {
         const files = normalizeSkillEntries(entries);
         const skill = files.find(entry => !entry.directory && entry.name === "SKILL.md");
         if (!skill) throw new Error(`${item.skillKey} 缺少 SKILL.md`);
-        const metadata = skillMetadata(new TextDecoder("utf-8", { fatal: true }).decode(skill.data));
-        if (metadata.name !== item.skillKey) throw new Error(`${item.skillKey} 的 SKILL.md name 与 OpenCode ID 不匹配`);
+        const metadata = skillMetadata(skill.data.toString("utf8"));
         const stage = path.join(skillsDirectory, `.yantu-stage-${randomUUID()}`); await fs.mkdir(stage);
         staged.push({ target: path.join(skillsDirectory, item.skillKey), stage, committed: false });
         for (const entry of files) { const destination = path.join(stage, ...entry.name.split("/")); assertInside(stage, destination); if (entry.directory) await fs.mkdir(destination, { recursive: true }); else { await fs.mkdir(path.dirname(destination), { recursive: true }); await fs.writeFile(destination, entry.data, { flag: "wx" }); } }

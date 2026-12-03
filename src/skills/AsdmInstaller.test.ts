@@ -70,6 +70,43 @@ describe("AsdmInstaller", () => {
     expect(readFileSync(path.join(root, source), "utf8")).toBe("edited");
   });
 
+  it("installs on volumes that do not support hard links", async () => {
+    const root = project();
+    const failure = Object.assign(new Error("Hard links unavailable"), { code: "ENOTSUP" });
+    const injected = vi.spyOn(fs, "link").mockRejectedValue(failure);
+    try {
+      await new AsdmInstaller().install(archive({ [source]: "original" }), root, 42);
+      expect(readFileSync(path.join(root, source), "utf8")).toBe("original");
+      expect((await fs.readdir(root)).some(name => name.startsWith(".yantu-asdm-stage-"))).toBe(false);
+    } finally {
+      injected.mockRestore();
+    }
+  });
+
+  it("rolls back only new directories without using the recursive mkdir return value", async () => {
+    const root = project();
+    const existing = path.join(root, ".asdm");
+    mkdirSync(existing);
+    const mkdir = fs.mkdir.bind(fs);
+    const created = vi.spyOn(fs, "mkdir").mockImplementation(async (directory, options) => {
+      if (options && typeof options === "object" && options.recursive) {
+        throw new Error("ASDM must not depend on recursive mkdir");
+      }
+      await mkdir(directory);
+      return undefined;
+    });
+    const publish = vi.spyOn(fs, "link").mockRejectedValueOnce(new Error("injected failure after directory creation"));
+    try {
+      await expect(new AsdmInstaller().install(archive({ [source]: "original" }), root, 42))
+        .rejects.toThrow("injected failure after directory creation");
+      expect(await fs.readdir(root)).toEqual([".asdm"]);
+      expect(await fs.readdir(existing)).toEqual([]);
+    } finally {
+      publish.mockRestore();
+      created.mockRestore();
+    }
+  });
+
   it("rolls back files and commands when commit fails", async () => {
     const root = project();
     const installer = new AsdmInstaller();

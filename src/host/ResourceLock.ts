@@ -1,3 +1,4 @@
+import { retryFileOperation } from "./retryFileOperation";
 import { promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
@@ -25,7 +26,18 @@ export async function withWriteLock<T>(directory: string, operation: () => Promi
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     throw new ResourceLockBusyError(`该目录正在安装资源，或存在上一次中断留下的安装锁：${lock}`);
   }
-  try { return await operation(); }
-  finally { await fs.rmdir(lock); }
+  let succeeded = false;
+  try {
+    const result = await operation();
+    succeeded = true;
+    return result;
+  } finally {
+    try { await retryFileOperation(() => fs.rmdir(lock)); }
+    catch (error) {
+      if (succeeded && (error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw new ResourceLockBusyError(`资源操作已完成，但无法释放安装锁：${lock}`);
+      }
+    }
+  }
 }
 

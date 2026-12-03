@@ -18,8 +18,8 @@ if (!entries.every(entry => files.includes(entry))) throw new Error("缺少 Open
 for (const file of files) {
   const bundle = await readFile(path.join(desktop, file));
   const source = bundle.toString("utf8");
-  if (/require\(["']vscode["']\)|acquireVsCodeApi|\/telemetry\//.test(source) ||
-      (file !== "dist/gui-experimental.cjs" && /from\s*["']electron["']|require\(["']electron["']\)/.test(source))) {
+  if (/require\(["']vscode["']\)|acquireVsCodeApi/.test(source) ||
+      (file !== "dist/gui-experimental.cjs" && (/\/telemetry\//.test(source) || /from\s*["']electron["']|require\(["']electron["']\)/.test(source)))) {
     throw new Error(`发行包包含不允许的宿主或遥测依赖：${file}`);
   }
   await writeFile(path.join(directory, file), bundle);

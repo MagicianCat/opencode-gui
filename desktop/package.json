@@ -1,6 +1,6 @@
 {
   "name": "yantu-assistant-opencode-desktop",
-  "version": "0.7.2",
+  "version": "0.7.6",
   "private": true,
   "type": "module",
   "exports": {

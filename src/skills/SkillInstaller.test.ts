@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { skillFingerprint } from "./SkillFingerprint";
+import { scanPlatformSkills, scanSkills } from "./SkillScanner";
 import { SkillInstaller } from "./SkillInstaller";
 
 const temporary: string[] = [];
@@ -17,6 +18,23 @@ describe("SkillInstaller", () => {
     const installed = await new SkillInstaller().install(bundle, { sha256: sha(bundle), items: [{ skillKey: "sample", artifactFileName: "artifacts/sample.zip", artifactSha256: sha(artifact) }] }, path.join(root, "skills"));
     expect(installed).toEqual(["sample"]); expect(await fs.readFile(path.join(root, "skills", "sample", "SKILL.md"), "utf8")).toBe(skill);
     expect(JSON.parse(await fs.readFile(path.join(root, "skills", "sample", ".yantu-platform-skill.json"), "utf8"))).toMatchObject({ source: "yantu-platform", skillKey: "sample", version: null });
+  });
+  it("installs and tracks a Skill whose Markdown name differs from its platform ID", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "yantu-install-"));
+    temporary.push(root);
+    const directory = path.join(root, ".opencode", "skills");
+    const markdown = skill.replace("name: sample", "name: upstream-name");
+    const artifact = storedZip("SKILL.md", Buffer.from(markdown));
+    const bundle = storedZip("sample/sample.zip", artifact);
+    await expect(new SkillInstaller().install(bundle, { sha256: sha(bundle), items: [
+      { skillKey: "sample", version: "1.0.0", artifactFileName: "sample.zip", artifactSha256: sha(artifact) },
+    ] }, directory)).resolves.toEqual(["sample"]);
+    expect(await fs.readFile(path.join(directory, "sample", "SKILL.md"), "utf8")).toBe(markdown);
+    for (const scan of [scanSkills, scanPlatformSkills]) {
+      expect(await scan(root)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ skillKey: "sample", scope: "project", version: "1.0.0" }),
+      ]));
+    }
   });
   it("rejects a mismatched outer hash before writing", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "yantu-install-")); temporary.push(root); const bundle = storedZip("x", Buffer.from("x"));

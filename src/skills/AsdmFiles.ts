@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { promises as fs, existsSync } from "node:fs";
+import { promises as fs, existsSync, constants } from "node:fs";
 import * as path from "node:path";
+import { retryFileOperation } from "../host/retryFileOperation";
 import { realDirectory } from "../host/OpenCodePaths";
 
 export function hash(bytes: Buffer): string { return createHash("sha256").update(bytes).digest("hex"); }
@@ -28,9 +29,46 @@ export async function requireAsdmIdle(projectRoot: string): Promise<void> {
   if (pending) throw new AsdmRecoveryRequiredError(`发现未清理的 ASDM 安装记录，请检查 ${path.join(projectRoot, pending.name)}`);
 }
 
+async function publishFile(from: string, to: string): Promise<void> {
+  try {
+    await retryFileOperation(() => fs.link(from, to));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV", "EPERM"].includes(code ?? "")) throw error;
+    // Some Windows volumes do not support hard links. Never overwrite a concurrent destination.
+    await retryFileOperation(() => fs.copyFile(from, to, constants.COPYFILE_EXCL));
+  }
+}
+
+function descendantPath(root: string, target: string): string | undefined {
+  const relative = path.relative(root, target);
+  if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return;
+  return relative;
+}
+
+async function createParents(root: string, relativeFile: string, created: string[]): Promise<void> {
+  let directory = root;
+  for (const part of relativeFile.split(path.sep).slice(0, -1)) {
+    directory = path.join(directory, part);
+    try {
+      await retryFileOperation(() => fs.mkdir(directory));
+      created.push(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (!(await fs.lstat(directory)).isDirectory()) throw new Error(`安装目录不是普通目录：${directory}`);
+    }
+  }
+}
+
 export type AsdmChanges = Map<string, { before?: Buffer; after?: Buffer }>;
 
 export async function commitAsdm(projectRoot: string, changes: AsdmChanges, assetId?: number): Promise<void> {
+  projectRoot = path.resolve(projectRoot);
+  for (const name of changes.keys()) {
+    if (path.isAbsolute(name) || !descendantPath(projectRoot, path.resolve(projectRoot, name))) {
+      throw new Error(`ASDM 安装目标越界：${name}`);
+    }
+  }
   const stage = await fs.mkdtemp(path.join(projectRoot, ".yantu-asdm-stage-"));
   const committed: Array<{ target: string; backup?: string; created: boolean }> = [];
   const directories: string[] = [];
@@ -46,7 +84,7 @@ export async function commitAsdm(projectRoot: string, changes: AsdmChanges, asse
   async function recordTransaction(): Promise<void> {
     const temporary = path.join(stage, "transaction.next");
     await fs.writeFile(temporary, JSON.stringify(journal, null, 2), { mode: 0o600, flush: true });
-    await fs.rename(temporary, path.join(stage, "transaction.json"));
+    await retryFileOperation(() => fs.rename(temporary, path.join(stage, "transaction.json")));
   }
   try {
     let index = 0;
@@ -59,20 +97,14 @@ export async function commitAsdm(projectRoot: string, changes: AsdmChanges, asse
     for (const [name, { before, after }] of changes) {
       const current = await readTarget(projectRoot, name);
       if (before ? !current?.equals(before) : current) throw new Error(`安装期间文件发生变化：${name}`);
-      const target = path.join(projectRoot, name);
-      const createdParent = await fs.mkdir(path.dirname(target), { recursive: true });
-      if (createdParent) {
-        for (let dir = path.dirname(target); ; dir = path.dirname(dir)) {
-          directories.push(dir);
-          if (dir === createdParent) break;
-        }
-      }
+      const target = path.resolve(projectRoot, name);
+      if (after) await createParents(projectRoot, path.relative(projectRoot, target), directories);
       const backup = before ? path.join(stage, `${index}.old`) : undefined;
-      if (backup) await fs.rename(target, backup);
+      if (backup) await retryFileOperation(() => fs.rename(target, backup));
       const operation = { target, backup, created: false };
       committed.push(operation);
       if (after) {
-        await fs.link(path.join(stage, `${index}.new`), target);
+        await publishFile(path.join(stage, `${index}.new`), target);
         operation.created = true;
       }
       journal.committed = ++index;
@@ -82,17 +114,27 @@ export async function commitAsdm(projectRoot: string, changes: AsdmChanges, asse
     const failures: unknown[] = [];
     for (const operation of committed.reverse()) {
       try {
-        if (operation.created) await fs.unlink(operation.target);
-        if (operation.backup) await fs.link(operation.backup, operation.target);
+        if (operation.created) await retryFileOperation(() => fs.unlink(operation.target));
+        if (operation.backup) await publishFile(operation.backup, operation.target);
       } catch (rollbackError) { failures.push(rollbackError); }
     }
-    for (const directory of directories.sort((a, b) => b.length - a.length)) await fs.rmdir(directory).catch(() => {});
+    for (const directory of directories.reverse()) {
+      if (!descendantPath(projectRoot, directory)) continue;
+      await realDirectory(projectRoot, directory)
+        .then(() => retryFileOperation(() => fs.rmdir(directory)))
+        .catch(() => {});
+    }
     if (failures.length) {
       preserveStage = true;
       throw new Error(`ASDM 安装回滚未完成，备份留在 ${stage}`);
     }
     throw error;
   } finally {
-    if (!preserveStage) await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+    if (!preserveStage) {
+      try { await fs.rm(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+      catch (error) {
+        throw new AsdmRecoveryRequiredError(`无法清理 ASDM 安装目录，请保留 ${stage}（${(error as NodeJS.ErrnoException).code ?? "未知错误"}）`);
+      }
+    }
   }
 }

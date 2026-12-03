@@ -11,6 +11,7 @@ import { PlatformClient } from "../../src/platform/PlatformClient";
 import { validateServiceBaseUrl } from "../../src/platform/ServiceUrl";
 import { parseWebviewMessage, type HostMessage } from "../../src/shared/messages";
 import { Bridge, Settings, maxDispatch, maxSnapshot } from "./contract";
+import { startTelemetry } from "./telemetry/runtime";
 import { AsdmRpc } from "./asdm/rpc";
 import localDefaults from "../../config/environments/local.json";
 import serverDefaults from "../../config/environments/server.json";
@@ -56,6 +57,8 @@ export const main: Plugin.MainSetup = ctx => {
   const revisions = new Map<number, number>();
   let client = makeClient();
   let loginWindow: number | undefined;
+  const telemetry = startTelemetry(path.join(app.getPath("userData"), "yantu-telemetry"), ctx.app.version,
+    () => ({ client, apiBaseUrl: config.value.apiBaseUrl }));
 
   function makeClient(): PlatformClient {
     const api = platformUrl(config.value.apiBaseUrl, true);
@@ -227,12 +230,16 @@ export const main: Plugin.MainSetup = ctx => {
       if (message.type === "login") {
         if (loginWindow !== undefined) return;
         loginWindow = caller.window;
+        const resume = telemetry.pauseForAccountChange();
         try { await entry.controller.dispatch(message); }
-        finally { loginWindow = undefined; }
+        finally { loginWindow = undefined; resume(); }
         for (const [window, other] of windows) if (window !== caller.window) void other.controller.dispatch({ type: "refresh" });
       } else if (message.type === "logout") {
-        for (const window of [...windows.keys()]) if (window !== caller.window) clear(window);
-        await entry.controller.dispatch(message);
+        const resume = telemetry.pauseForAccountChange();
+        try {
+          for (const window of [...windows.keys()]) if (window !== caller.window) clear(window);
+          await entry.controller.dispatch(message);
+        } finally { resume(); }
         provider.emit("configurationChanged", true);
       } else await entry.controller.dispatch(message);
     },
@@ -243,14 +250,18 @@ export const main: Plugin.MainSetup = ctx => {
       if (next.apiBaseUrl === config.value.apiBaseUrl && next.webBaseUrl === config.value.webBaseUrl) return;
       if (!await confirm(caller.window, "更改研枢地址？", Object.values(next).join("\n"), "保存")) return;
       for (const window of [...windows.keys()]) clear(window);
-      client.invalidate();
-      config.set(next);
-      client = makeClient();
+      const resume = telemetry.pauseForAccountChange();
+      try {
+        client.invalidate();
+        config.set(next);
+        client = makeClient();
+      } finally { resume(); }
       provider.emit("configurationChanged", true);
     },
   });
   ctx.windows.on("close", window => { clear(window.id); revisions.delete(window.id); });
   ctx.onCleanup(() => {
+    telemetry.dispose();
     client.invalidate();
     for (const window of [...windows.keys()]) clear(window);
   });

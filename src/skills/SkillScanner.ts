@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { skillDirectory } from "../host/OpenCodePaths";
-import { skillMetadata, validSkillKey } from "./OpenCodeSkill";
+import { validSkillKey } from "./OpenCodeSkill";
 import type { Recommendation } from "../shared/messages";
 
 export interface LocalSkill { skillKey: string; version?: string; directory: string; scope: "project" | "global"; }
@@ -18,10 +18,15 @@ export async function scanSkills(projectRoot?: string): Promise<LocalSkill[]> {
       if (!entry.isDirectory() || !validSkillKey(entry.name)) continue;
       const directory = path.join(root.directory, entry.name);
       try {
-        const metadata = skillMetadata(await fs.readFile(path.join(directory, "SKILL.md"), "utf8"));
-        if (metadata.name !== entry.name || !metadata.description) continue;
+        if (!(await fs.stat(path.join(directory, "SKILL.md"))).isFile()) continue;
         const marker = await readMarker(directory, entry.name);
-        results.push({ skillKey: entry.name, version: typeof marker?.version === "string" ? marker.version : undefined, directory, scope: root.scope });
+        const metadata = await readSkillYaml(directory);
+        results.push({
+          skillKey: marker ? entry.name : metadata.skillKey ?? entry.name,
+          version: typeof marker?.version === "string" ? marker.version : metadata.version,
+          directory,
+          scope: root.scope,
+        });
       } catch { /* Invalid or unreadable skill. */ }
     }
   }
@@ -40,8 +45,7 @@ export async function scanPlatformSkills(projectRoot?: string): Promise<Platform
       if (!entry.isDirectory() || !validSkillKey(entry.name)) continue;
       const directory = path.join(root.directory, entry.name);
       try {
-        const metadata = skillMetadata(await fs.readFile(path.join(directory, "SKILL.md"), "utf8"));
-        if (metadata.name !== entry.name) continue;
+        if (!(await fs.stat(path.join(directory, "SKILL.md"))).isFile()) continue;
         const marker = await readMarker(directory, entry.name);
         if (!marker || typeof marker.version !== "string") continue;
         const { version } = marker;
@@ -63,6 +67,14 @@ export function addInstallStatus(recommendations: Recommendation[], local: Local
     if (item.version && installed.version && compareVersions(installed.version, item.version) < 0) return { ...item, status: "update", localVersion: installed.version };
     return { ...item, status: project ? "project" : "global", localVersion: installed.version };
   });
+}
+
+async function readSkillYaml(directory: string): Promise<{ skillKey?: string; version?: string }> {
+  try {
+    const text = await fs.readFile(path.join(directory, "skill.yaml"), "utf8");
+    const value = (key: string) => text.match(new RegExp(`^\\s*${key}\\s*:\\s*["']?([^\\n#"']+)`, "m"))?.[1]?.trim();
+    return { skillKey: value("skillKey"), version: value("version") };
+  } catch { return {}; }
 }
 
 async function readMarker(directory: string, skillKey: string): Promise<Record<string, unknown> | undefined> {
