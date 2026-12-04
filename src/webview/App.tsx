@@ -1,8 +1,9 @@
+import { ResourceArchives } from "./ResourceArchives";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { Streamdown } from "./lib/streamdown";
 import { WikiDownloads, citedWikiDocuments } from "./WikiDownloads";
 import { AsdmDownloads, citedAsdmTools } from "./AsdmDownloads";
-import { parseHostMessage, type HostMessage } from "../shared/messages";
+import { parseHostMessage, type ChatMessage, type HostMessage } from "../shared/messages";
 import { vscode } from "./utils/vscode";
 
 const initial: Extract<HostMessage, { type: "state" }> = { type: "state", authenticated: false, osType: "MACOS", sessions: [], messages: [], recommendations: [], skillUpdates: [], updatesChecking: false, updatesInstalling: false, running: false, connection: "idle" };
@@ -17,6 +18,14 @@ const exampleQuestions = [
   "帮我查找 FDE 相关的实践经验",
 ];
 
+function structuredResources(message: ChatMessage, group: "wiki" | "asdm" | "rules" | "context") {
+  return (message.archiveResources ?? []).filter(item => {
+    if (group === "wiki") return item.type === "DOCUMENT";
+    if (group === "asdm") return item.type === "ASDM-TOOL";
+    return item.type === (group === "rules" ? "RULES" : "CONTEXT");
+  });
+}
+
 export default function App() {
   const [state, setState] = createSignal(initial); const [input, setInput] = createSignal(""); const [historyOpen, setHistoryOpen] = createSignal(false); const [locallySubmitted, setLocallySubmitted] = createSignal(false); const [thinkingIndex, setThinkingIndex] = createSignal(0); const [selectedUpdateKeys, setSelectedUpdateKeys] = createSignal<string[]>([]); let scroll!: HTMLDivElement; let activeTurnEnd: HTMLElement | undefined; let followOutput = true; let lastSessionKey: string | undefined;
   const [freshRunKeys, setFreshRunKeys] = createSignal<string[]>([]);
@@ -28,12 +37,14 @@ export default function App() {
   const recommendationGroups = createMemo(() => { const groups = new Map<string, typeof initial.recommendations>(); for (const item of state().recommendations) { const runKey = item.runKey ?? state().currentRunKey; if (!runKey) continue; groups.set(runKey, [...(groups.get(runKey) ?? []), item]); } return [...groups].map(([runKey, items]) => ({ runKey, items })); });
   const resourceIds = createMemo(() => [
     ...state().messages.filter(message => message.role === "assistant").flatMap(message => [
-      ...(citedWikiDocuments(message.content).length ? [`wiki:${message.id}`] : []),
-      ...(citedAsdmTools(message.content).length ? [`asdm:${message.id}`] : []),
+      ...((structuredResources(message, "wiki").length || citedWikiDocuments(message.content).length) ? [`wiki:${message.id}`] : []),
+      ...(structuredResources(message, "rules").length ? [`rules:${message.id}`] : []),
+      ...(structuredResources(message, "context").length ? [`context:${message.id}`] : []),
+      ...((structuredResources(message, "asdm").length || citedAsdmTools(message.content).length) ? [`asdm:${message.id}`] : []),
     ]),
     ...recommendationGroups().flatMap(group => [`skills:${group.runKey}`, ...group.items.map(skill => `skill:${group.runKey}:${skill.skillKey}`)]),
   ]);
-  const resourceRunKey = (id: string) => id.startsWith("wiki:") || id.startsWith("asdm:") ? state().messages.find(message => message.id === id.slice(id.indexOf(":") + 1))?.runKey : id.split(":")[1];
+  const resourceRunKey = (id: string) => id.startsWith("wiki:") || id.startsWith("asdm:") || id.startsWith("rules:") || id.startsWith("context:") ? state().messages.find(message => message.id === id.slice(id.indexOf(":") + 1))?.runKey : id.split(":")[1];
   const isOpen = (id: string) => folds()[id] ?? freshRunKeys().includes(resourceRunKey(id) ?? "");
   const toggleFold = (id: string) => setFolds(current => ({ ...current, [id]: !isOpen(id) }));
   const toggleAllResources = () => { const open = !resourceIds().some(isOpen); setFolds(current => ({ ...current, ...Object.fromEntries(resourceIds().map(id => [id, open])) })); };
@@ -61,7 +72,14 @@ export default function App() {
         <p><strong>从一个问题开始，让研发更高效。</strong></p>
       </div><Show when={state().updatesChecking}><div class="update-checking" role="status">正在检查本地 Skill 更新…</div></Show><Show when={!state().updatesChecking && state().skillUpdates.length}><section class="skill-update-card"><div class="skill-update-card__head"><div><strong>发现可更新的 Skill</strong><small>平台已发布新版本，请选择要更新的项目</small></div><span class="skill-update-card__count">{state().skillUpdates.length}</span></div><div class="skill-update-list"><For each={state().skillUpdates}>{item => <label class="skill-update-row"><input type="checkbox" checked={selectedUpdateKeys().includes(item.skillKey)} onChange={event => setSelectedUpdateKeys(keys => event.currentTarget.checked ? [...new Set([...keys, item.skillKey])] : keys.filter(key => key !== item.skillKey))} /><span class="skill-update-copy"><strong>{item.name ?? item.skillKey}</strong><small>{item.localVersion} → {item.latestVersion}</small></span><span class="skill-update-scopes">{item.scopes.map(scope => <span class="scope-tag">{scope === "project" ? "项目" : "全局"}</span>)}</span></label>}</For></div><div class="skill-update-actions"><button class="link" onClick={() => vscode.postMessage({ type: "dismiss-updates" })}>稍后</button><button class="primary compact" disabled={!selectedUpdateKeys().length || state().updatesInstalling} onClick={() => vscode.postMessage({ type: "install-updates", skillKeys: selectedUpdateKeys() })}>{state().updatesInstalling ? "更新中…" : `更新所选（${selectedUpdateKeys().length}）`}</button></div></section></Show><Show when={!state().updatesChecking && state().updateError}><div class="update-error">{state().updateError}<button class="link" onClick={() => vscode.postMessage({ type: "retry-updates" })}>重试</button></div></Show></section></Show>
         <Show when={resourceIds().length}><div class="resource-toolbar"><span>推荐资源</span><button onClick={toggleAllResources}>{resourceIds().some(isOpen) ? "全部收起" : "全部展开"}</button></div></Show>
-        <For each={state().messages}>{message => <article ref={element => { activeTurnEnd = element; }} class={`message ${message.role}`}><div class="role">{message.role === "user" ? "你" : "研途助手"}</div><div class="content">{message.role === "assistant" ? <Streamdown mode={state().running ? "streaming" : "static"}>{message.content}</Streamdown> : message.content}</div><Show when={message.role === "assistant"}><WikiDownloads content={message.content} expanded={isOpen(`wiki:${message.id}`)} onToggle={() => toggleFold(`wiki:${message.id}`)} /><AsdmDownloads content={message.content} installed={state().asdmInstalled} expanded={isOpen(`asdm:${message.id}`)} onToggle={() => toggleFold(`asdm:${message.id}`)} /></Show></article>}</For>
+        <For each={state().messages}>{message => <article ref={element => { activeTurnEnd = element; }} class={`message ${message.role}`}><div class="role">{message.role === "user" ? "你" : "研途助手"}</div><div class="content">{message.role === "assistant" ? <Streamdown mode={state().running ? "streaming" : "static"}>{message.content}</Streamdown> : message.content}</div><Show when={message.role === "assistant"}><Show when={structuredResources(message, "wiki").length} fallback={<WikiDownloads content={message.content} expanded={isOpen(`wiki:${message.id}`)} onToggle={() => toggleFold(`wiki:${message.id}`)} />}>
+          <ResourceArchives title="引用的 Wiki 文档" items={structuredResources(message, "wiki")} runKey={message.runKey} expanded={isOpen(`wiki:${message.id}`)} onToggle={() => toggleFold(`wiki:${message.id}`)} />
+        </Show>
+        <ResourceArchives title="规约" items={structuredResources(message, "rules")} runKey={message.runKey} expanded={isOpen(`rules:${message.id}`)} onToggle={() => toggleFold(`rules:${message.id}`)} />
+        <ResourceArchives title="上下文" items={structuredResources(message, "context")} runKey={message.runKey} expanded={isOpen(`context:${message.id}`)} onToggle={() => toggleFold(`context:${message.id}`)} />
+        <Show when={structuredResources(message, "asdm").length} fallback={<AsdmDownloads content={message.content} installed={state().asdmInstalled} expanded={isOpen(`asdm:${message.id}`)} onToggle={() => toggleFold(`asdm:${message.id}`)} />}>
+          <ResourceArchives title="ASDM 工具包" installed={state().asdmInstalled} items={structuredResources(message, "asdm")} runKey={message.runKey} expanded={isOpen(`asdm:${message.id}`)} onToggle={() => toggleFold(`asdm:${message.id}`)} />
+        </Show></Show></article>}</For>
         <Show when={showThinking()}><article ref={element => { activeTurnEnd = element; }} class="message assistant thinking" role="status" aria-live="polite" aria-atomic="true"><div class="role">研途助手</div><div class="content"><Show keyed when={thinkingMessages[thinkingIndex()]}>{text => <span class="thinking-copy">{text}</span>}</Show><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span></div></article></Show>
         <For each={recommendationGroups()}>{group => <section class="recommendations"><button class="resource-fold-toggle resource-group-toggle" aria-expanded={isOpen(`skills:${group.runKey}`)} onClick={() => toggleFold(`skills:${group.runKey}`)}><span aria-hidden="true">{isOpen(`skills:${group.runKey}`) ? "▾" : "▸"}</span><strong>推荐 Skill（{group.items.length}）</strong></button><Show when={isOpen(`skills:${group.runKey}`)}><For each={group.items}>{skill => <article class="skill-card"><div class="skill-head"><button class="resource-fold-toggle" aria-expanded={isOpen(`skill:${group.runKey}:${skill.skillKey}`)} onClick={() => toggleFold(`skill:${group.runKey}:${skill.skillKey}`)}><span aria-hidden="true">{isOpen(`skill:${group.runKey}:${skill.skillKey}`) ? "▾" : "▸"}</span><strong>{skill.name ?? skill.skillKey}</strong></button><span class={`badge ${skill.status}`}>{label(skill.status)}</span></div><Show when={isOpen(`skill:${group.runKey}:${skill.skillKey}`)}><Show when={skill.version}><small>推荐版本 {skill.version}<Show when={skill.localVersion}> · 本地 {skill.localVersion}</Show></small></Show><p>{skill.reason ?? skill.description}</p><div class="actions"><Show when={skill.detailPath}><button onClick={() => vscode.postMessage({ type: "open-detail", detailPath: skill.detailPath! })}>详情</button></Show><Show when={skill.status === "missing" || skill.status === "update"}><button class="primary compact" onClick={() => vscode.postMessage({ type: "install-skill", runKey: group.runKey, skillKey: skill.skillKey })}>安装</button></Show></div></Show></article>}</For><Show when={group.items.some(item => item.status === "missing" || item.status === "update")}><button class="primary install-all" onClick={() => vscode.postMessage({ type: "install-all", runKey: group.runKey })}>安装本轮全部缺失项</button></Show></Show></section>}</For>
         <Show when={state().error}><div class="error panel">{state().error}<button onClick={() => vscode.postMessage({ type: "refresh" })}>重试</button></div></Show>

@@ -6,15 +6,16 @@ import { randomBytes } from "node:crypto";
 import { PlatformClient, type DeviceLogin } from "./platform/PlatformClient";
 import { ServiceUrlValidationError, validateServiceBaseUrl } from "./platform/ServiceUrl";
 import { SseClient, type SseEvent } from "./transport/SseClient";
-import { parseWebviewMessage, type ChatMessage, type HostMessage, type OsType, type Recommendation, type Session, type SkillUpdate, type WebviewMessage } from "./shared/messages";
+import { archiveResources, parseWebviewMessage, type ChatMessage, type HostMessage, type OsType, type Recommendation, type Session, type SkillUpdate, type WebviewMessage } from "./shared/messages";
 import { addInstallStatus, compareVersions, scanPlatformSkills, scanSkills, type PlatformSkill } from "./skills/SkillScanner";
 import { parseBundleDescriptor, SkillInstaller } from "./skills/SkillInstaller";
+import { installRules } from "./skills/RulesInstaller";
 import { AsdmInstaller } from "./skills/AsdmInstaller";
 import { ensureProjectIgnored } from "./skills/ProjectGitignore";
 import { getLogger, machineSetting } from "./extension";
 import { SerialTaskQueue } from "./utils/SerialTaskQueue";
 
-interface ViewState { authenticated: boolean; loginPending?: boolean; userCode?: string; osType: OsType; sessions: Session[]; currentSessionKey?: string; currentRunKey?: string; messages: ChatMessage[]; recommendations: Recommendation[]; asdmInstalled?: boolean; skillUpdates: SkillUpdate[]; updatesChecking: boolean; updatesInstalling: boolean; updateError?: string; running: boolean; connection: "idle" | "connecting" | "connected" | "reconnecting" | "closed"; error?: string; }
+interface ViewState { authenticated: boolean; loginPending?: boolean; userCode?: string; osType: OsType; sessions: Session[]; currentSessionKey?: string; currentRunKey?: string; messages: ChatMessage[]; recommendations: Recommendation[]; asdmInstalled?: boolean; skillUpdates: SkillUpdate[]; updatesChecking: boolean; updatesInstalling: boolean; updateError?: string; running: boolean; cancelled?: boolean; connection: "idle" | "connecting" | "connected" | "reconnecting" | "closed"; error?: string; }
 interface UpdateCandidate extends SkillUpdate { versionIds: number[]; targets: Array<{ directory: string; scope: "project" | "global" }>; }
 
 export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -46,6 +47,8 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       case "install-skill": getLogger().info(`[SkillInstall] 收到单项安装请求 runKey=${message.runKey} skillKey=${message.skillKey}`); await this.install(message.runKey, [message.skillKey]); break;
       case "install-all": { const skillKeys = [...new Set(this.state.recommendations.filter(item => (item.runKey ?? this.state.currentRunKey) === message.runKey && (item.status === "missing" || item.status === "update")).map(item => item.skillKey))]; getLogger().info(`[SkillInstall] 收到本轮批量安装请求 runKey=${message.runKey} skillCount=${skillKeys.length} skills=${skillKeys.join(",")}`); await this.install(message.runKey, skillKeys); break; }
       case "open-detail": await this.openDetail(message.detailPath); break;
+      case "download-resource-wikis": this.archiveQueue.enqueue(() => this.downloadResourceWikis(message.runKey, message.itemIds)); break;
+      case "use-resource-archive": this.archiveQueue.enqueue(() => this.useResourceArchive(message.runKey, message.itemId)); break;
       case "download-wiki": await this.downloadWiki(message.documentIds); break;
       case "install-asdm-tool": await this.installAsdmTool(message.assetId); break;
       case "wiki-metadata-request": {
@@ -102,10 +105,13 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     else if (type === "recommendation.completed") { const raw = Array.isArray(data.items) ? data.items : Array.isArray(payload.items) ? payload.items : []; const recommendationRunKey = string(data.runKey) ?? string(payload.runKey) ?? runKey; const recommendations = raw.map(item => normalizeRecommendation(item, recommendationRunKey)).filter((item): item is Recommendation => item !== null); const local = await scanSkills(this.projectRoot()); this.state.recommendations = [...this.state.recommendations, ...addInstallStatus(recommendations, local)]; }
     if (type === "run.completed" && this.state.currentRunKey === runKey) {
       const answer = string(data.message);
-      if (answer?.trim()) {
+      const resources = archiveResources(data.resourceDelivery);
+      if (answer?.trim() || resources.length) {
         const assistant = [...this.state.messages].reverse().find(message => message.role === "assistant" && message.runKey === runKey);
-        if (assistant) assistant.content = answer;
-        else this.state.messages.push({ id: `assistant-${runKey}`, role: "assistant", content: answer, runKey });
+        if (assistant) {
+          if (answer?.trim()) assistant.content = answer;
+          assistant.archiveResources = resources;
+        } else this.state.messages.push({ id: `assistant-${runKey}`, role: "assistant", content: answer ?? "", runKey, archiveResources: resources });
       }
     }
     if (type === "run.cancelled" && this.state.currentRunKey === runKey) this.state.cancelled = true;
@@ -183,8 +189,65 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
   }
   private async unmarkedCollisions(skillKeys: string[], directory: string): Promise<string[]> { const collisions: string[] = []; for (const key of skillKeys) { const target = path.join(directory, key); if (!existsSync(target)) continue; try { const marker = JSON.parse(readFileSync(path.join(target, ".yantu-platform-skill.json"), "utf8")) as Record<string, unknown>; if (marker.source === "yantu-platform") continue; } catch { /* no marker */ } collisions.push(key); } return collisions; }
   private projectRoot(): string | undefined { const active = vscode.window.activeTextEditor && vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri); return active?.uri.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath; }
-  private async chooseProjectRoot(): Promise<string | undefined> { const active = vscode.window.activeTextEditor && vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri); if (active) return active.uri.fsPath; const folders = vscode.workspace.workspaceFolders ?? []; if (folders.length <= 1) return folders[0]?.uri.fsPath; const picked = await vscode.window.showQuickPick(folders.map(folder => ({ label: folder.name, description: folder.uri.fsPath, value: folder.uri.fsPath })), { placeHolder: "选择要安装 Skill 的工作区" }); return picked?.value; }
+  private async chooseProjectRoot(placeHolder = "选择要安装 Skill 的工作区"): Promise<string | undefined> { const active = vscode.window.activeTextEditor && vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri); if (active) return active.uri.fsPath; const folders = vscode.workspace.workspaceFolders ?? []; if (folders.length <= 1) return folders[0]?.uri.fsPath; const picked = await vscode.window.showQuickPick(folders.map(folder => ({ label: folder.name, description: folder.uri.fsPath, value: folder.uri.fsPath })), { placeHolder }); return picked?.value; }
   private webBaseUrl(): string { return validateServiceBaseUrl(machineSetting("webBaseUrl", this.defaultWebBaseUrl)).toString(); }
+  private readonly archiveQueue = new SerialTaskQueue(error => this.fail(error));
+
+  private async useResourceArchive(runKey: string, itemId: string): Promise<void> {
+    const item = this.state.messages.find(message => message.role === "assistant" && message.runKey === runKey &&
+      message.archiveResources?.some(resource => resource.itemId === itemId))?.archiveResources?.find(resource => resource.itemId === itemId);
+    if (!item) throw new Error("当前会话没有该资源，请重新查询");
+    if (item.type === "ASDM-TOOL") {
+      await this.installAsdmTool(item.assetId, async () => (await this.client.downloadResourceArchive(runKey, itemId)).bytes);
+      return;
+    }
+    if (item.type === "DOCUMENT" || item.type === "CONTEXT") {
+      const isWiki = item.type === "DOCUMENT";
+      const extension = isWiki ? "md" : "zip";
+      const archive = await this.client.downloadResourceArchive(runKey, itemId);
+      const name = (archive.filename ?? item.title).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim().slice(0, 160);
+      const filename = name.toLowerCase().endsWith(`.${extension}`) ? name : `${name || (isWiki ? "Wiki 文档" : "上下文包")}.${extension}`;
+      const target = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(path.join(os.homedir(), filename)), filters: isWiki ? { "Markdown 文件": ["md"] } : { "ZIP 文件": ["zip"] },
+      });
+      if (!target) return;
+      await vscode.workspace.fs.writeFile(target, archive.bytes);
+      void vscode.window.showInformationMessage(isWiki ? "Wiki 文档已保存" : "上下文 ZIP 已保存");
+      return;
+    }
+
+    const global = { label: "全局", description: "安装到 ~/.codebuddy/rules", value: "global" };
+    const project = { label: "项目", description: "安装到项目的 .codebuddy/rules", value: "project" };
+    const scope = await vscode.window.showQuickPick(vscode.workspace.workspaceFolders?.length ? [project, global] : [global],
+      { placeHolder: "选择规约安装位置" });
+    if (!scope) return;
+    const root = scope.value === "project" ? await this.chooseProjectRoot("选择要安装规约的工作区") : os.homedir();
+    if (!root) return;
+    const { bytes } = await this.client.downloadResourceArchive(runKey, itemId);
+    const count = await installRules(bytes, root, async names =>
+      await vscode.window.showWarningMessage(
+        `目标位置已有 ${names.length} 个同名规约文件（${names.slice(0, 5).join("、")}${names.length > 5 ? "…" : ""}），是否覆盖？`,
+        { modal: true }, "确认覆盖",
+      ) === "确认覆盖");
+    if (count !== undefined) void vscode.window.showInformationMessage(
+      `已安装 ${count} 个规约文件到${scope.label}的 .codebuddy/rules 文件夹`,
+    );
+  }
+
+  private async downloadResourceWikis(runKey: string, itemIds: string[]): Promise<void> {
+    const ids = [...new Set(itemIds)];
+    const items = this.state.messages.filter(message => message.role === "assistant" && message.runKey === runKey)
+      .flatMap(message => message.archiveResources ?? []);
+    if (ids.some(id => !items.some(item => item.itemId === id && item.type === "DOCUMENT")))
+      throw new Error("当前会话没有该 Wiki 文档，请重新查询");
+    const target = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(path.join(os.homedir(), "wiki-documents.zip")), filters: { "ZIP 文件": ["zip"] },
+    });
+    if (!target) return;
+    await vscode.workspace.fs.writeFile(target, await this.client.downloadResourceWikis(runKey, ids));
+    void vscode.window.showInformationMessage(`已下载 ${ids.length} 篇 Wiki 文档`);
+  }
+
   private async downloadWiki(documentIds: number[]): Promise<void> {
     const ids = [...new Set(documentIds)];
     const single = ids.length === 1;
@@ -195,14 +258,15 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     await vscode.workspace.fs.writeFile(target, bytes);
     this.notice("info", `已下载 ${ids.length} 篇 Wiki 文档`);
   }
-  private async installAsdmTool(assetId: number): Promise<void> {
+  private async installAsdmTool(assetId: number | undefined, download?: () => Promise<Buffer>): Promise<void> {
     const projectRoot = this.projectRoot();
     if (!projectRoot) { void vscode.window.showErrorMessage("请先打开项目，再安装 ASDM 工具包"); return; }
     if (existsSync(path.join(projectRoot, ".asdm")) || existsSync(path.join(projectRoot, ".codebuddy", "commands"))) {
       const answer = await vscode.window.showWarningMessage("安装将替换项目中的 .asdm，并清空重建 .codebuddy/commands。是否继续？", { modal: true }, "确认覆盖");
       if (answer !== "确认覆盖") return;
     }
-    await this.asdmInstaller.install(await this.client.downloadAsdmTool(assetId), projectRoot, assetId);
+    const archive = download ? await download() : await this.client.downloadAsdmTool(assetId!);
+    await this.asdmInstaller.install(archive, projectRoot, assetId);
     this.sendState();
     void vscode.window.showInformationMessage("ASDM 工具包已安装到当前项目的 .asdm 文件夹");
   }

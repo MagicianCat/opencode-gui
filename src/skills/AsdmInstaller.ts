@@ -6,7 +6,7 @@ import { ensureProjectIgnored } from "./ProjectGitignore";
 
 export class AsdmInstaller {
   async ensureIgnored(projectRoot: string): Promise<void> { await ensureProjectIgnored(projectRoot, ".asdm"); }
-  async install(archive: Buffer, projectRoot: string, assetId: number): Promise<void> {
+  async install(archive: Buffer, projectRoot: string, assetId?: number): Promise<void> {
     const entries = readSafeZip(archive);
     const roots = new Set(entries.map(entry => {
       const parts = entry.name.split("/");
@@ -54,7 +54,7 @@ export class AsdmInstaller {
         await fs.mkdir(path.dirname(destination), { recursive: true });
         await fs.writeFile(destination, entry.data, { flag: "wx" });
       }
-      await fs.writeFile(path.join(stage, ".yantu-platform-asdm.json"), JSON.stringify({ assetId, installedAt: new Date().toISOString() }), { flag: "wx" });
+      if (assetId !== undefined) await fs.writeFile(path.join(stage, ".yantu-platform-asdm.json"), JSON.stringify({ assetId, installedAt: new Date().toISOString() }), { flag: "wx" });
       await fs.mkdir(codebuddyRoot, { recursive: true });
       await fs.mkdir(commandStage);
       for (const [name, content] of commands) await fs.writeFile(path.join(commandStage, name), content, { flag: "wx" });

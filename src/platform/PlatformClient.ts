@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type * as vscode from "vscode";
 import { z } from "zod/v4";
-import type { OsType, Session } from "../shared/messages";
+import { archiveResources, type ChatMessage, type OsType, type Session } from "../shared/messages";
 import { validateServiceBaseUrl } from "./ServiceUrl";
 import type { SkillUsageMetadata } from "../telemetry/TelemetryQueue";
 import type { CommandUsageMetadata } from "../telemetry/TelemetryQueue";
@@ -16,7 +16,7 @@ export interface PlatformClientOptions {
   secrets: Pick<vscode.SecretStorage, "get" | "store" | "delete">;
 }
 export interface SessionDetail {
-  messages: Array<{ id: string; role: "user" | "assistant"; content: string; runKey?: string; createdAt?: string }>;
+  messages: ChatMessage[];
   latestRun?: { runKey: string; status: string };
   recommendations: unknown[];
 }
@@ -102,6 +102,25 @@ export class PlatformClient {
   }
 
   async cancelRun(runKey: string): Promise<void> { await this.authorizedFetch(`/agent/runs/${encodeURIComponent(runKey)}:cancel`, { method: "POST" }); }
+  async downloadResourceWikis(runKey: string, itemIds: string[]): Promise<Buffer> {
+    const response = await this.authorizedFetch(`/agent/runs/${encodeURIComponent(runKey)}/wiki-downloads`,
+      { method: "POST", body: JSON.stringify({ itemIds }) }, true);
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  async downloadResourceArchive(runKey: string, itemId: string): Promise<{ bytes: Buffer; filename?: string }> {
+    const response = await this.authorizedFetch(
+      `/agent/runs/${encodeURIComponent(runKey)}/resource-downloads/${encodeURIComponent(itemId)}`, {}, true,
+    );
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+    let filename = /filename="([^"]+)"/i.exec(disposition)?.[1];
+    if (encoded) {
+      try { filename = decodeURIComponent(encoded.trim()); } catch { /* use fallback */ }
+    }
+    return { bytes: Buffer.from(await response.arrayBuffer()), filename };
+  }
+
   async downloadWikiDocuments(documentIds: number[]): Promise<Buffer> {
     const response = await this.authorizedFetch("/wiki/documents:download", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentIds }),
@@ -209,7 +228,7 @@ export class PlatformClient {
 function asRecord(value: unknown): Record<string, unknown> { return typeof value === "object" && value !== null ? value as Record<string, unknown> : {}; }
 function readArray(value: unknown, ...keys: string[]): unknown[] { const record = asRecord(value); for (const key of keys) if (Array.isArray(record[key])) return record[key] as unknown[]; return []; }
 function normalizeSession(value: unknown): Session | null { const r = asRecord(value); const key = r.sessionKey ?? r.key ?? r.id; if (typeof key !== "string") return null; return { ...r, sessionKey: key, title: typeof r.title === "string" ? r.title : "新对话", createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined, updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : undefined } as Session; }
-function normalizeMessage(value: unknown): { id: string; role: "user" | "assistant"; content: string; runKey?: string; createdAt?: string } | null { const r = asRecord(value); const id = r.messageKey ?? r.id ?? r.sequenceNo ?? r.sequence; const rawRole = r.role ?? r.senderType; const role = rawRole === "USER" || rawRole === "user" ? "user" : rawRole === "ASSISTANT" || rawRole === "assistant" ? "assistant" : null; const content = r.content ?? r.text; if ((typeof id !== "string" && postsafe(id) === undefined) || !role || typeof content !== "string") return null; return { id: typeof id === "string" ? id : String(id), role, content, runKey: typeof r.runKey === "string" ? r.runKey : undefined, createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined }; }
+function normalizeMessage(value: unknown): ChatMessage | null { const r = asRecord(value); const id = r.messageKey ?? r.id ?? r.sequenceNo ?? r.sequence; const rawRole = r.role ?? r.senderType; const role = rawRole === "USER" || rawRole === "user" ? "user" : rawRole === "ASSISTANT" || rawRole === "assistant" ? "assistant" : null; const content = r.content ?? r.text; if ((typeof id !== "string" && postsafe(id) === undefined) || !role || typeof content !== "string") return null; return { id: typeof id === "string" ? id : String(id), role, content, archiveResources: archiveResources(r.resourceDelivery), runKey: typeof r.runKey === "string" ? r.runKey : undefined, createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined }; }
 function postsafe(value: unknown): string | undefined { return typeof value === "number" ? String(value) : undefined; }
 async function toHttpError(response: Response): Promise<HttpError> { let message = `${response.status} ${response.statusText}`; try { const body = asRecord(await response.json()); message = String(body.message ?? body.error ?? message); } catch { /* use status */ } return new HttpError(response.status, message); }
 function delay(ms: number, signal: AbortSignal): Promise<void> { return new Promise((resolve, reject) => { const timer = setTimeout(resolve, ms); signal.addEventListener("abort", () => { clearTimeout(timer); reject(abortError()); }, { once: true }); }); }
