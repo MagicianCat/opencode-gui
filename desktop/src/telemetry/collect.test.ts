@@ -59,7 +59,7 @@ describe("OpenCode telemetry", () => {
         generationId: generation?.id, localDirectory: "REDACTED", skillKey: "platform-skill", skillVersionId: 42,
       });
       expect(events.find(event => event.route === "command-usage-events")).toMatchObject({
-        reason: "TRIGGER_TYPE_UNAVAILABLE", body: {
+        body: { triggerType: "MENU",
           generationId: generation?.id, commandName: "short-alias", toolsetName: "测试", asdmAssetId: 71,
           reqId: "REQ-123", reqIdSource: "ARGUMENT",
         },
@@ -141,6 +141,13 @@ it("persists a failed upload and retries it only for the original account", asyn
     await vi.waitFor(() => expect(postTelemetry).toHaveBeenCalledTimes(1));
     runtime.dispose();
 
+    const migration = new DatabaseSync(path.join(queue, "telemetry.db"));
+    try {
+      const scope = migration.prepare("SELECT id FROM scopes").get()!.id;
+      migration.prepare(`INSERT INTO outbox VALUES (?, 'old-asdm', 'command-usage-events', ?, 'old', 1, 'TRIGGER_TYPE_UNAVAILABLE')`)
+        .run(scope, JSON.stringify({ eventId: "old-asdm", commandName: "review", evidenceType: "STRUCTURED_COMMAND" }));
+    } finally { migration.close(); }
+
     account = "2";
     runtime = startTelemetry(queue, "2.4.3", current);
     await vi.waitFor(() => {
@@ -153,7 +160,10 @@ it("persists a failed upload and retries it only for the original account", asyn
 
     account = "1";
     runtime = startTelemetry(queue, "2.4.3", current);
-    await vi.waitFor(() => expect(postTelemetry).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(postTelemetry).toHaveBeenCalledTimes(3));
+    expect(postTelemetry.mock.calls[2].slice(0, 3)).toEqual(["1", "command-usage-events", {
+      eventId: "old-asdm", commandName: "review", evidenceType: "STRUCTURED_COMMAND", triggerType: "MENU",
+    }]);
     expect(postTelemetry.mock.calls[1].slice(0, 3)).toEqual(postTelemetry.mock.calls[0].slice(0, 3));
   } finally {
     runtime.dispose();

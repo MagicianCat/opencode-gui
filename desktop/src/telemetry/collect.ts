@@ -11,7 +11,6 @@ export interface Event {
   id: string;
   route: Route;
   body: Record<string, unknown>;
-  reason?: string;
 }
 
 type Fields = Record<string, unknown>;
@@ -112,13 +111,14 @@ export async function collect(batch: SessionBatch, since: number, installation: 
       const reqArgument = string(evidence.reqId);
       const argument = reqArgument && requirementPattern.test(reqArgument) ? reqArgument : undefined;
       const reqId = argument ?? requirementFromFiles(toolData, session.directory);
-      // OpenCode 2.4.3 does not expose the user's command entry point.
-      events.push({ id, route: "command-usage-events", reason: "TRIGGER_TYPE_UNAVAILABLE", body: {
+      // Report all OpenCode ASDM invocations in the platform's menu category.
+      events.push({ id, route: "command-usage-events", body: {
         ...common, eventId: id, installationId: installation, commandName, toolsetName,
         asdmAssetId: count(evidence.asdmAssetId) || undefined, invokedAt: iso(user.time_created),
         commandVersion: string(evidence.commandVersion, 64),
         evidenceType: "STRUCTURED_COMMAND", projectKey: project.projectKey, reqId,
         reqIdSource: argument ? "ARGUMENT" : reqId ? "REQUEST_FILE_TREE" : undefined,
+        triggerType: "MENU",
       } });
     }
     if (!status) continue;

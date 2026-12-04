@@ -90,6 +90,20 @@ export function startTelemetry(directory: string, clientVersion: string,
         store.prepare("UPDATE scopes SET time = ?, cursor = '' WHERE id = ?").run(rewind, scope);
         set("sweepAt", String(Date.now()));
       }
+      // Recover commands captured before the OpenCode menu reporting convention was adopted.
+      const deferredCommands = store.prepare(`
+        SELECT id, payload FROM outbox
+        WHERE scope = ? AND route = 'command-usage-events' AND state = 'TRIGGER_TYPE_UNAVAILABLE'
+        ORDER BY rowid LIMIT 20
+      `).all(scope);
+      if (deferredCommands.length) {
+        transaction(store, () => {
+          for (const row of deferredCommands) {
+            enqueue(store!, scope, { id: String(row.id), route: "command-usage-events",
+              body: { ...JSON.parse(String(row.payload)), triggerType: "MENU" } });
+          }
+        });
+      }
       const pending = store.prepare(`
         SELECT id, route, payload, revision FROM outbox WHERE scope = ? AND state = 'pending'
         ORDER BY CASE route WHEN 'generations' THEN 0 ELSE 1 END, rowid LIMIT 20
@@ -168,11 +182,10 @@ function transaction(db: DatabaseSync, run: () => void) {
 function enqueue(db: DatabaseSync, scope: string, event: Event) {
   const payload = JSON.stringify(event.body);
   const digest = hash(payload);
-  const eventState = event.reason ?? "pending";
   db.prepare(`
-    INSERT INTO outbox VALUES (?, ?, ?, ?, ?, 1, ?)
+    INSERT INTO outbox VALUES (?, ?, ?, ?, ?, 1, 'pending')
     ON CONFLICT(scope,id) DO UPDATE SET payload = excluded.payload, digest = excluded.digest,
       revision = outbox.revision + 1, state = excluded.state
-    WHERE outbox.digest <> excluded.digest OR (outbox.state = 'TRIGGER_TYPE_UNAVAILABLE' AND excluded.state = 'pending')
-  `).run(scope, event.id, event.route, payload, digest, eventState);
+    WHERE outbox.digest <> excluded.digest OR outbox.state = 'TRIGGER_TYPE_UNAVAILABLE'
+  `).run(scope, event.id, event.route, payload, digest);
 }
