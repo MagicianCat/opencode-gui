@@ -17,7 +17,7 @@ export interface PlatformClientOptions {
 }
 export interface SessionDetail {
   messages: ChatMessage[];
-  latestRun?: { runKey: string; status: string };
+  latestRun?: { runKey: string; status: string; errorMessage?: string };
   recommendations: unknown[];
 }
 export interface DeviceLogin { userCode: string; verificationUriComplete: string; poll: () => Promise<void>; cancel: () => void; }
@@ -82,7 +82,7 @@ export class PlatformClient {
   async session(sessionKey: string): Promise<SessionDetail> {
     const value = asRecord(await this.request(`/agent/sessions/${encodeURIComponent(sessionKey)}`));
     const messages = readArray(value, "messages").map(normalizeMessage).filter((item): item is NonNullable<ReturnType<typeof normalizeMessage>> => item !== null);
-    const latest = asRecord(value.latestRun); const latestRun = typeof latest.runKey === "string" && typeof latest.status === "string" ? { runKey: latest.runKey, status: latest.status } : undefined;
+    const latest = asRecord(value.latestRun); const latestRun = typeof latest.runKey === "string" && typeof latest.status === "string" ? { runKey: latest.runKey, status: latest.status, errorMessage: typeof latest.errorMessage === "string" ? latest.errorMessage : undefined } : undefined;
     const latestRecommendation = asRecord(value.latestRecommendation); const fromLatest = readArray(latestRecommendation, "items").map(item => ({ ...asRecord(item), runKey: latestRun?.runKey }));
     const fromMessages = readArray(value, "messages").flatMap(message => { const row = asRecord(message); const runKey = typeof row.runKey === "string" ? row.runKey : undefined; return readArray(row.recommendation, "items").map(item => ({ ...asRecord(item), runKey })); });
     return { messages, latestRun, recommendations: fromMessages.length ? fromMessages : fromLatest };

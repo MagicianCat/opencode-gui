@@ -21,6 +21,9 @@ interface UpdateCandidate extends SkillUpdate { versionIds: number[]; targets: A
 export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   static readonly viewType = "yantu-assistant.chatView";
   private view?: vscode.WebviewView; private sse?: SseClient; private loginAttempt?: DeviceLogin; private disposed = false; private readonly installer = new SkillInstaller(); private readonly eventQueue = new SerialTaskQueue(error => this.fail(error));
+  private runSyncTimer?: ReturnType<typeof setTimeout>;
+  private runStreamToken = 0;
+
   private readonly asdmInstaller = new AsdmInstaller();
   private readonly ignoredAsdmRoots = new Set<string>();
   private readonly workspaceListeners: vscode.Disposable[] = [];
@@ -32,13 +35,13 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     if (!this.workspaceListeners.length) { this.workspaceListeners.push(vscode.window.onDidChangeActiveTextEditor(() => this.sendState()), vscode.workspace.onDidChangeWorkspaceFolders(() => this.sendState())); }
     view.webview.onDidReceiveMessage(async data => { const message = parseWebviewMessage(data); if (!message) return; try { await this.handle(message); } catch (error) { this.fail(error); } });
   }
-  dispose(): void { this.disposed = true; this.loginAttempt?.cancel(); this.sse?.close(); this.workspaceListeners.forEach(listener => listener.dispose()); }
+  dispose(): void { this.disposed = true; this.loginAttempt?.cancel(); this.closeRunStream(); this.workspaceListeners.forEach(listener => listener.dispose()); }
 
   private async handle(message: WebviewMessage): Promise<void> {
     switch (message.type) {
       case "ready": case "refresh": await this.bootstrap(); break;
       case "login": await this.login(); break;
-      case "logout": this.loginAttempt?.cancel(); this.sse?.close(); await this.client.logout(); this.updateCandidates = []; this.state = { ...this.state, authenticated: false, loginPending: false, userCode: undefined, sessions: [], messages: [], recommendations: [], skillUpdates: [], updatesChecking: false, updatesInstalling: false, running: false, currentRunKey: undefined, currentSessionKey: undefined }; this.sendState(); break;
+      case "logout": this.loginAttempt?.cancel(); this.closeRunStream(); await this.client.logout(); this.updateCandidates = []; this.state = { ...this.state, authenticated: false, loginPending: false, userCode: undefined, sessions: [], messages: [], recommendations: [], skillUpdates: [], updatesChecking: false, updatesInstalling: false, running: false, currentRunKey: undefined, currentSessionKey: undefined }; this.sendState(); break;
       case "new-session": await this.newSession(); break;
       case "select-session": await this.selectSession(message.sessionKey); break;
       case "delete-session": await this.client.deleteSession(message.sessionKey); await this.bootstrap(); break;
@@ -86,23 +89,86 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       if (!login || this.loginAttempt === login) { this.loginAttempt = undefined; this.state.loginPending = false; this.state.userCode = undefined; if (!this.disposed) this.sendState(); }
     }
   }
-  private async newSession(): Promise<void> { this.state.cancelled = false; const session = await this.client.createSession(this.state.osType); this.sse?.close(); this.updateCandidates = []; this.state.sessions = [session, ...this.state.sessions]; this.state.currentSessionKey = session.sessionKey; this.state.messages = []; this.state.recommendations = []; this.state.skillUpdates = []; this.state.updateError = undefined; this.state.updatesChecking = false; this.sendState(); void this.checkSkillUpdates(); }
-  private async selectSession(key: string): Promise<void> { this.state.cancelled = false; this.sse?.close(); this.updateCandidates = []; this.state.skillUpdates = []; this.state.updateError = undefined; const detail = await this.client.session(key); this.state.currentSessionKey = key; this.state.messages = detail.messages; this.state.currentRunKey = detail.latestRun?.runKey ?? [...detail.messages].reverse().find(message => message.runKey)?.runKey; this.state.recommendations = addInstallStatus(detail.recommendations.map(normalizeRecommendation).filter((item): item is Recommendation => item !== null), await scanSkills(this.projectRoot())); this.state.running = detail.latestRun ? ["PENDING", "RUNNING"].includes(detail.latestRun.status) : false; this.state.connection = this.state.running ? "connecting" : "idle"; this.sendState(); if (this.state.running && this.state.currentRunKey) await this.connectRun(this.state.currentRunKey); if (!detail.messages.length) void this.checkSkillUpdates(); }
+  private async newSession(): Promise<void> { this.state.cancelled = false; const session = await this.client.createSession(this.state.osType); this.closeRunStream(); this.updateCandidates = []; this.state.sessions = [session, ...this.state.sessions]; this.state.currentSessionKey = session.sessionKey; this.state.currentRunKey = undefined; this.state.running = false; this.state.connection = "idle"; this.state.messages = []; this.state.recommendations = []; this.state.skillUpdates = []; this.state.updateError = undefined; this.state.updatesChecking = false; this.sendState(); void this.checkSkillUpdates(); }
+  private async selectSession(key: string): Promise<void> { this.state.cancelled = false; this.closeRunStream(); const token = this.runStreamToken; this.updateCandidates = []; this.state.skillUpdates = []; this.state.updateError = undefined; const detail = await this.client.session(key); const local = await scanSkills(this.projectRoot()); if (this.disposed || token !== this.runStreamToken) return; this.state.currentSessionKey = key; this.state.messages = detail.messages; this.state.currentRunKey = detail.latestRun?.runKey ?? [...detail.messages].reverse().find(message => message.runKey)?.runKey; this.state.recommendations = addInstallStatus(detail.recommendations.map(item => normalizeRecommendation(item)).filter((item): item is Recommendation => item !== null), local); this.state.running = detail.latestRun ? ["PENDING", "RUNNING"].includes(detail.latestRun.status) : false; this.state.connection = this.state.running ? "connecting" : "idle"; this.sendState(); if (this.state.running && this.state.currentRunKey) await this.connectRun(this.state.currentRunKey); if (!detail.messages.length) void this.checkSkillUpdates(); }
   private async sendMessage(content: string): Promise<void> {
     if (!this.state.currentSessionKey) await this.newSession(); const sessionKey = this.state.currentSessionKey; if (!sessionKey) return;
     this.state.messages.push({ id: `local-${Date.now()}`, role: "user", content }); this.state.running = true; this.state.cancelled = false; this.state.error = undefined; this.sendState();
-    const run = await this.client.sendMessage(sessionKey, content, this.state.osType); this.state.currentRunKey = run.runKey; await this.connectRun(run.runKey);
+    const token = this.runStreamToken;
+    const run = await this.client.sendMessage(sessionKey, content, this.state.osType);
+    if (this.disposed || token !== this.runStreamToken || this.state.currentSessionKey !== sessionKey) return;
+    this.state.currentRunKey = run.runKey;
+    this.sendState();
+    await this.connectRun(run.runKey);
+  }
+  private closeRunStream(): void {
+    this.runStreamToken++;
+    clearTimeout(this.runSyncTimer);
+    const stream = this.sse;
+    this.sse = undefined;
+    stream?.close();
+  }
+  private isCurrentRun(token: number, sessionKey: string, runKey: string): boolean {
+    return !this.disposed && token === this.runStreamToken &&
+      this.state.currentSessionKey === sessionKey && this.state.currentRunKey === runKey;
   }
   private async connectRun(runKey: string): Promise<void> {
-    this.sse?.close(); const headers = await this.client.authorizationHeader();
-    this.sse = new SseClient(this.client.runEventsUrl(runKey), { headers, onUnauthorized: () => this.client.refreshAuthorizationHeader(), onEvent: event => this.eventQueue.enqueue(() => this.onEvent(event, runKey)), onStateChange: state => { this.state.connection = state.status; this.sendState(); }, onError: error => this.fail(error), logger: getLogger() }); this.sse.connect();
+    this.closeRunStream();
+    const token = this.runStreamToken;
+    const sessionKey = this.state.currentSessionKey;
+    if (!sessionKey) return;
+    const headers = await this.client.authorizationHeader();
+    const current = () => this.isCurrentRun(token, sessionKey, runKey);
+    if (!current()) return;
+    const stream = new SseClient(this.client.runEventsUrl(runKey), {
+      headers, onUnauthorized: () => this.client.refreshAuthorizationHeader(),
+      onEvent: event => this.eventQueue.enqueue(async () => {
+        if (current() && this.sse === stream) await this.onEvent(event, runKey, sessionKey, token);
+      }),
+      onStateChange: state => { if (current() && this.sse === stream) { this.state.connection = state.status; this.sendState(); } },
+      onError: error => { if (current() && this.sse === stream) getLogger().error(formatDiagnosticError(error)); }, logger: getLogger(),
+    });
+    this.sse = stream;
+    stream.connect();
+    this.scheduleRunSync(sessionKey, runKey, token, 5000);
   }
-  private async onEvent(event: SseEvent, runKey: string): Promise<void> {
+
+  private scheduleRunSync(sessionKey: string, runKey: string, token: number, delayMs: number, retries?: number): void {
+    clearTimeout(this.runSyncTimer);
+    this.runSyncTimer = setTimeout(() => this.eventQueue.enqueue(async () => {
+      if (!this.isCurrentRun(token, sessionKey, runKey)) return;
+      try {
+        const detail = await this.client.session(sessionKey);
+        if (!this.isCurrentRun(token, sessionKey, runKey)) return;
+        const latest = detail.latestRun;
+        if (latest?.runKey === runKey && ["SUCCEEDED", "FAILED", "CANCELLED"].includes(latest.status)) {
+          const normalized = detail.recommendations.map(item => normalizeRecommendation(item))
+            .filter((item): item is Recommendation => item !== null);
+          const local = await scanSkills(this.projectRoot()).catch(() => []);
+          if (!this.isCurrentRun(token, sessionKey, runKey)) return;
+          this.closeRunStream();
+          this.state.messages = detail.messages;
+          this.state.recommendations = addInstallStatus(normalized, local);
+          this.state.running = false;
+          this.state.cancelled = latest.status === "CANCELLED";
+          if (latest.status === "FAILED") this.state.error = latest.errorMessage ?? this.state.error ?? "Agent 运行失败";
+          this.state.connection = "closed";
+          this.sendState();
+          return;
+        }
+      } catch (error) {
+        getLogger().warn(`会话结果同步失败：${formatDiagnosticError(error)}`);
+      }
+      if (this.isCurrentRun(token, sessionKey, runKey) && (retries === undefined || retries > 0))
+        this.scheduleRunSync(sessionKey, runKey, token, 5000, retries === undefined ? undefined : retries - 1);
+    }), delayMs);
+  }
+  private async onEvent(event: SseEvent, runKey: string, sessionKey: string, token: number): Promise<void> {
     let payload: Record<string, unknown>; try { const parsed: unknown = JSON.parse(event.data); payload = record(parsed); } catch { return; }
     const type = event.event ?? string(payload.type) ?? string(payload.eventType); const data = record(payload.data ?? payload.payload ?? payload);
-    if (type === "message.delta") { const delta = string(data.delta) ?? string(data.content) ?? string(data.text) ?? ""; let assistant = this.state.messages.at(-1); if (!assistant || assistant.role !== "assistant") { assistant = { id: string(data.messageKey) ?? `assistant-${Date.now()}`, role: "assistant", content: "", runKey }; this.state.messages.push(assistant); } assistant.content += delta; }
+    if (type === "message.delta") { const delta = string(data.delta) ?? string(data.content) ?? string(data.text) ?? ""; let assistant = this.state.messages.at(-1); if (!assistant || assistant.role !== "assistant" || assistant.runKey !== runKey) { assistant = { id: string(data.messageKey) ?? `assistant-${Date.now()}`, role: "assistant", content: "", runKey }; this.state.messages.push(assistant); } assistant.content += delta; }
     else if (type === "tool.started" || type === "tool.completed" || type === "tool.failed") { return; }
-    else if (type === "recommendation.completed") { const raw = Array.isArray(data.items) ? data.items : Array.isArray(payload.items) ? payload.items : []; const recommendationRunKey = string(data.runKey) ?? string(payload.runKey) ?? runKey; const recommendations = raw.map(item => normalizeRecommendation(item, recommendationRunKey)).filter((item): item is Recommendation => item !== null); const local = await scanSkills(this.projectRoot()); this.state.recommendations = [...this.state.recommendations, ...addInstallStatus(recommendations, local)]; }
+    else if (type === "recommendation.completed") { const raw = Array.isArray(data.items) ? data.items : Array.isArray(payload.items) ? payload.items : []; const recommendationRunKey = string(data.runKey) ?? string(payload.runKey) ?? runKey; const recommendations = raw.map(item => normalizeRecommendation(item, recommendationRunKey)).filter((item): item is Recommendation => item !== null); const local = await scanSkills(this.projectRoot()); if (!this.isCurrentRun(token, sessionKey, runKey)) return; this.state.recommendations = [...this.state.recommendations, ...addInstallStatus(recommendations, local)]; }
     if (type === "run.completed" && this.state.currentRunKey === runKey) {
       const answer = string(data.message);
       const resources = archiveResources(data.resourceDelivery);
@@ -115,7 +181,15 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       }
     }
     if (type === "run.cancelled" && this.state.currentRunKey === runKey) this.state.cancelled = true;
-    if (["run.completed", "run.failed", "run.cancelled", "done"].includes(type ?? "")) { this.state.running = false; this.state.connection = "closed"; this.sse?.close(); }
+    if (["run.completed", "run.failed", "run.cancelled", "done"].includes(type ?? "")) {
+      this.state.running = false;
+      this.state.connection = "closed";
+      if (type === "run.failed") this.state.error = string(data.message) ?? string(data.errorMessage) ?? "Agent 运行失败";
+      const stream = this.sse;
+      this.sse = undefined;
+      stream?.close();
+      this.scheduleRunSync(sessionKey, runKey, token, 0, 3);
+    }
     this.sendState();
   }
   private async install(runKey: string, skillKeys: string[]): Promise<void> {
