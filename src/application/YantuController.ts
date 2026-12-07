@@ -4,7 +4,7 @@ import { existsSync, lstatSync, promises as fs } from "node:fs";
 import { PlatformClient, platformError, type DeviceLogin } from "../platform/PlatformClient";
 import { ServiceUrlValidationError, validateServiceBaseUrl } from "../platform/ServiceUrl";
 import { SseClient, type SseEvent } from "../transport/SseClient";
-import { parseWebviewMessage, type ChatMessage, type HostMessage, type OsType, type Recommendation, type Session, type SkillUpdate, type WebviewMessage } from "../shared/messages";
+import { archiveResources, parseWebviewMessage, type ChatMessage, type HostMessage, type OsType, type Recommendation, type Session, type SkillUpdate, type WebviewMessage } from "../shared/messages";
 import { addInstallStatus, compareVersions, scanPlatformSkills, scanSkills, type PlatformSkill } from "../skills/SkillScanner";
 import { parseBundleDescriptor, SkillInstaller } from "../skills/SkillInstaller";
 import { DynamicAsdmInstaller } from "../skills/DynamicAsdmInstaller";
@@ -76,6 +76,8 @@ export class YantuController {
           this.notice("error", error instanceof Error ? error.message : "暂时无法打开链接"));
         break;
       case "download-wiki": await this.resourceOperation("正在下载 Wiki…", () => this.downloadWiki(message.documentIds)); break;
+      case "download-resource-wikis": await this.resourceOperation("正在下载 Wiki…", () => this.downloadResourceWikis(message.runKey, message.itemIds)); break;
+      case "use-resource-archive": await this.resourceOperation("正在处理资源…", () => this.useResourceArchive(message.runKey, message.itemId)); break;
       case "migrate-asdm": await this.resourceOperation("正在升级 ASDM 命令…", () => this.migrateAsdm(), false); break;
       case "refresh-asdm": await this.refreshAsdm(true); break;
       case "install-asdm-tool": await this.resourceOperation("正在安装 ASDM…", () => this.installAsdmTool(message.assetId)); break;
@@ -233,10 +235,13 @@ export class YantuController {
     else if (type === "recommendation.completed") { const raw = Array.isArray(data.items) ? data.items : Array.isArray(payload.items) ? payload.items : []; const recommendationRunKey = string(data.runKey) ?? string(payload.runKey) ?? runKey; const recommendations = raw.map(item => normalizeRecommendation(item, recommendationRunKey)).filter((item): item is Recommendation => item !== null); const local = await scanSkills(this.projectRoot()); if (!current()) return; this.state.recommendations = [...this.state.recommendations.filter(item => item.runKey !== recommendationRunKey), ...addInstallStatus(recommendations, local)]; }
     if (type === "run.completed") {
       const answer = string(data.message);
-      if (answer?.trim()) {
+      const resources = archiveResources(data.resourceDelivery);
+      if (answer?.trim() || resources.length) {
         const assistant = [...this.state.messages].reverse().find(message => message.role === "assistant" && message.runKey === runKey);
-        if (assistant) assistant.content = answer;
-        else this.state.messages.push({ id: `assistant-${runKey}`, role: "assistant", content: answer, runKey });
+        if (assistant) {
+          if (answer?.trim()) assistant.content = answer;
+          assistant.archiveResources = resources;
+        } else this.state.messages.push({ id: `assistant-${runKey}`, role: "assistant", content: answer ?? "", runKey, archiveResources: resources });
       } else if (this.state.currentSessionKey) {
         // After a backend restart the recovered terminal event can carry only the run key.
         const [detail, local] = await Promise.all([this.client.session(this.state.currentSessionKey), scanSkills(this.projectRoot())]);
@@ -433,7 +438,43 @@ export class YantuController {
     await this.host.writeFile(target, bytes);
     this.notice("info", `已下载 ${ids.length} 篇 Wiki 文档`);
   }
-  private async installAsdmTool(assetId: number): Promise<void> {
+  private resourcesForRun(runKey: string) {
+    return this.state.messages.filter(message => message.role === "assistant" && message.runKey === runKey)
+      .flatMap(message => message.archiveResources ?? []);
+  }
+
+  private async downloadResourceWikis(runKey: string, itemIds: string[]): Promise<void> {
+    const ids = [...new Set(itemIds)];
+    const resources = this.resourcesForRun(runKey);
+    if (ids.some(id => !resources.some(item => item.itemId === id && item.type === "DOCUMENT"))) {
+      throw new Error("当前会话没有该 Wiki 文档");
+    }
+    const target = await this.host.saveFile("wiki-documents.zip", "zip");
+    if (!target) return;
+    await this.host.writeFile(target, await this.client.downloadResourceWikis(runKey, ids));
+    this.notice("info", `已下载 ${ids.length} 篇 Wiki 文档`);
+  }
+
+  private async useResourceArchive(runKey: string, itemId: string): Promise<void> {
+    const item = this.resourcesForRun(runKey).find(resource => resource.itemId === itemId);
+    if (!item) throw new Error("当前会话没有该资源");
+    if (item.type === "ASDM-TOOL") {
+      if (!item.assetId) throw new Error("ASDM 工具包缺少资产 ID");
+      await this.installAsdmTool(item.assetId, {
+        title: item.title, download: () => this.client.downloadResourceArchive(runKey, itemId, "zip"),
+      });
+      return;
+    }
+    const format = item.type === "DOCUMENT" ? "md" : "zip";
+    const name = item.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim().slice(0, 160) || "resource";
+    const filename = name.toLowerCase().endsWith(`.${format}`) ? name : `${name}.${format}`;
+    const target = await this.host.saveFile(filename, format);
+    if (!target) return;
+    await this.host.writeFile(target, await this.client.downloadResourceArchive(runKey, itemId, format));
+    this.notice("info", "已下载资源");
+  }
+
+  private async installAsdmTool(assetId: number, resource?: { title: string; download: () => Promise<Buffer> }): Promise<void> {
     if (!this.projectRoot()) throw new Error("请先打开本地项目，再安装 ASDM 工具包");
     const root = await this.chooseProjectRoot("ASDM");
     if (!root) return;
@@ -443,13 +484,13 @@ export class YantuController {
       this.sendState();
       throw new Error("请先升级项目中已安装的旧版 ASDM 命令");
     }
-    const metadata = await this.client.asdmToolMetadata(assetId);
+    const title = resource?.title ?? await this.client.asdmToolMetadata(assetId).then(value => value.wikiTitle ?? value.filename);
     this.phase("正在下载 ASDM 工具包…");
-    const bytes = await this.client.downloadAsdmTool(assetId);
+    const bytes = await (resource ? resource.download() : this.client.downloadAsdmTool(assetId));
     const confirm = async (_commands: string[], count: number, conflictHints: readonly string[]) => {
       const note = this.host.asdmRegistry && conflictHints.length ? `\n命令冲突：${conflictHints.join("、")}` : "";
       const answer = await this.host.confirm(
-        `安装 ${metadata.wikiTitle ?? metadata.filename}？`,
+        `安装 ${title}？`,
         `工作区：${root}\n文件：${count} 个${note}`, "安装",
       );
       if (!answer) return false;

@@ -51,6 +51,31 @@ describe("PlatformClient", () => {
     vi.stubGlobal("fetch", fetchMock); const client = new PlatformClient({ apiBaseUrl: () => "http://localhost/api/v1", secrets });
     await expect(client.session("session-1")).resolves.toMatchObject({ recommendations: [{ skillKey: "skill-one", runKey: "run-1" }, { skillKey: "skill-two", runKey: "run-2" }] });
   });
+  it("keeps structured resource cards in history and downloads from their originating run", async () => {
+    const secrets = new MemorySecrets();
+    secrets.values.set("yantuOpenCode.refreshToken", "refresh");
+    const wikiId = "10ad2a43-0bf7-446e-9caa-9d63c58e6744";
+    const asdmId = "a10d5cbf-419c-42ba-a637-394f75f5fe6b";
+    const items = [
+      { itemId: wikiId, type: "DOCUMENT", title: "Wiki" },
+      { itemId: asdmId, type: "ASDM-TOOL", title: "ASDM", assetId: 13 },
+      { itemId: "e75a6cae-98ac-417c-ae93-dc6cfbe2b3b8", type: "CONTEXT", title: "上下文" },
+      { itemId: "59cebc7f-0364-4809-b79e-75fb2311e8cb", type: "RULES", title: "规约" },
+    ];
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ accessToken: "access" }))
+      .mockResolvedValueOnce(response({ messages: [{
+        sequenceNo: 1, role: "ASSISTANT", content: "请查看资源卡片", runKey: "run-1",
+        resourceDelivery: { items: [...items, { itemId: "invalid", type: "DOCUMENT" }] },
+      }] }))
+      .mockResolvedValueOnce(new Response("# 文档", { headers: { "Content-Type": "text/markdown" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new PlatformClient({ apiBaseUrl: () => "http://localhost/api/v1", secrets });
+    const detail = await client.session("session-1");
+    expect(detail.messages[0]).toMatchObject({ archiveResources: items, runKey: "run-1" });
+    expect((await client.downloadResourceArchive("run-1", wikiId, "md")).toString()).toBe("# 文档");
+    expect(fetchMock.mock.calls[2][0]).toBe(`http://localhost/api/v1/agent/runs/run-1/resource-downloads/${wikiId}`);
+  });
   it("builds verification URL only from server user_code and supports cancellation", async () => {
     const secrets = new MemorySecrets(); const fetchMock = vi.fn().mockResolvedValueOnce(response({ deviceCode: "device", userCode: "ABCD-1234", verificationUri: "https://platform.example/ide/authorize?untrusted=drop", expiresIn: 60, pollInterval: 1 })); vi.stubGlobal("fetch", fetchMock);
     const client = new PlatformClient({ apiBaseUrl: () => "https://platform.example/api/v1", secrets }); const login = await client.beginDeviceLogin();

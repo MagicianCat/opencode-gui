@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod/v4";
 import { readSafeZip } from "../skills/SafeZip";
 import { OPEN_CODE_PLATFORM } from "../host/OpenCodeTarget";
-import type { OsType, Session } from "../shared/messages";
+import { archiveResources, type ChatMessage, type OsType, type Session } from "../shared/messages";
 import { validateServiceBaseUrl } from "./ServiceUrl";
 
 const TOKEN_KEY = "yantuOpenCode.refreshToken";
@@ -20,7 +20,7 @@ export interface PlatformClientOptions {
   clientName?: string;
 }
 export interface SessionDetail {
-  messages: Array<{ id: string; role: "user" | "assistant"; content: string; runKey?: string; createdAt?: string }>;
+  messages: ChatMessage[];
   latestRun?: { runKey: string; status: string };
   recommendations: unknown[];
 }
@@ -145,6 +145,26 @@ export class PlatformClient {
   }
 
   async cancelRun(runKey: string): Promise<void> { await this.authorizedFetch(`/agent/runs/${encodeURIComponent(runKey)}:cancel`, { method: "POST" }); }
+  async downloadResourceWikis(runKey: string, itemIds: string[]): Promise<Buffer> {
+    const response = await this.authorizedFetch(`/agent/runs/${encodeURIComponent(runKey)}/wiki-downloads`, {
+      method: "POST", body: JSON.stringify({ itemIds }), signal: AbortSignal.timeout(120000),
+    });
+    const bytes = await zipDownload(response);
+    const entries = readSafeZip(bytes).filter(entry => !entry.directory);
+    if (entries.length !== itemIds.length || entries.some(entry => !entry.name.toLowerCase().endsWith(".md"))) {
+      throw new Error("Wiki ZIP 中文档数量或格式不匹配");
+    }
+    return bytes;
+  }
+
+  async downloadResourceArchive(runKey: string, itemId: string, format: "md" | "zip"): Promise<Buffer> {
+    const response = await this.authorizedFetch(
+      `/agent/runs/${encodeURIComponent(runKey)}/resource-downloads/${encodeURIComponent(itemId)}`,
+      { signal: AbortSignal.timeout(120000) },
+    );
+    return format === "zip" ? zipDownload(response) : markdownDownload(response);
+  }
+
   async downloadWikiDocuments(documentIds: number[]): Promise<Buffer> {
     const response = await this.authorizedFetch("/wiki/documents:download", {
       method: "POST", body: JSON.stringify({ documentIds }), signal: AbortSignal.timeout(60000),
@@ -158,14 +178,7 @@ export class PlatformClient {
   }
   async downloadWikiDocument(documentId: number): Promise<Buffer> {
     const response = await this.authorizedFetch(`/wiki/documents/${documentId}/download`, { signal: AbortSignal.timeout(60000) });
-    if (!/^text\/(?:markdown|plain)(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
-      await response.body?.cancel();
-      throw new Error("Wiki 下载没有返回 Markdown");
-    }
-    const bytes = await boundedDownload(response, 50 * 1024 * 1024);
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    if (/^\s*(?:<!doctype html|<html[\s>])/i.test(text)) throw new Error("Wiki 下载返回了 HTML 页面");
-    return bytes;
+    return markdownDownload(response);
   }
   async asdmToolMetadata(assetId: number): Promise<{ filename: string; wikiTitle?: string }> {
     const value = asRecord(await this.request(`/asdm-tool-assets/${assetId}`));
@@ -287,7 +300,7 @@ export class PlatformClient {
 function asRecord(value: unknown): Record<string, unknown> { return typeof value === "object" && value !== null ? value as Record<string, unknown> : {}; }
 function readArray(value: unknown, ...keys: string[]): unknown[] { const record = asRecord(value); for (const key of keys) if (Array.isArray(record[key])) return record[key] as unknown[]; return []; }
 function normalizeSession(value: unknown): Session | null { const r = asRecord(value); const key = r.sessionKey ?? r.key ?? r.id; if (typeof key !== "string") return null; return { ...r, sessionKey: key, title: typeof r.title === "string" ? r.title : "新对话", createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined, updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : undefined } as Session; }
-function normalizeMessage(value: unknown): { id: string; role: "user" | "assistant"; content: string; runKey?: string; createdAt?: string } | null { const r = asRecord(value); const id = r.messageKey ?? r.id ?? r.sequenceNo ?? r.sequence; const rawRole = r.role ?? r.senderType; const role = rawRole === "USER" || rawRole === "user" ? "user" : rawRole === "ASSISTANT" || rawRole === "assistant" ? "assistant" : null; const content = r.content ?? r.text; if ((typeof id !== "string" && postsafe(id) === undefined) || !role || typeof content !== "string") return null; return { id: typeof id === "string" ? id : String(id), role, content, runKey: typeof r.runKey === "string" ? r.runKey : undefined, createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined }; }
+function normalizeMessage(value: unknown): ChatMessage | null { const r = asRecord(value); const id = r.messageKey ?? r.id ?? r.sequenceNo ?? r.sequence; const rawRole = r.role ?? r.senderType; const role = rawRole === "USER" || rawRole === "user" ? "user" : rawRole === "ASSISTANT" || rawRole === "assistant" ? "assistant" : null; const content = r.content ?? r.text; if ((typeof id !== "string" && postsafe(id) === undefined) || !role || typeof content !== "string") return null; return { id: typeof id === "string" ? id : String(id), role, content, runKey: typeof r.runKey === "string" ? r.runKey : undefined, createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined, archiveResources: archiveResources(r.resourceDelivery) }; }
 function postsafe(value: unknown): string | undefined { return typeof value === "number" ? String(value) : undefined; }
 async function toHttpError(response: Response): Promise<HttpError> { let message = `${response.status} ${response.statusText}`; try { const body = asRecord(await response.json()); message = platformError(body.code ?? body.errorCode) ?? String(body.message ?? body.error ?? message); } catch { /* use status */ } return new HttpError(response.status, message); }
 function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -305,6 +318,17 @@ export function platformError(code: unknown): string | undefined {
   if (code === "AGENT_BUNDLE_CONTEXT_MISMATCH") return "请在 OpenCode 中重新提问，获取可安装的 Skill 推荐";
   if (code === "PLATFORM_NOT_AVAILABLE") return "研枢平台尚未启用 OpenCode 或暂不可用";
   if (code === "BUNDLE_ARTIFACT_NOT_FOUND") return "该 Skill 暂无适用于 OpenCode 的可用产物";
+}
+
+async function markdownDownload(response: Response): Promise<Buffer> {
+  if (!/^text\/(?:markdown|plain)(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+    await response.body?.cancel();
+    throw new Error("Wiki 下载没有返回 Markdown");
+  }
+  const bytes = await boundedDownload(response, 50 * 1024 * 1024);
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  if (/^\s*(?:<!doctype html|<html[\s>])/i.test(text)) throw new Error("Wiki 下载返回了 HTML 页面");
+  return bytes;
 }
 
 async function zipDownload(response: Response): Promise<Buffer> {
