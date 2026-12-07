@@ -55,7 +55,7 @@ export class PlatformClient {
     const epoch = this.authEpoch;
     const verifier = randomBytes(48).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
-    const device = DeviceSchema.parse(await this.requestRaw("/auth/ide/authorizations", { method: "POST", body: JSON.stringify({ clientName: this.options.clientName ?? "OpenCode / 研途助手", codeChallenge: challenge, codeChallengeMethod: "S256" }), signal: AbortSignal.timeout(12000) }));
+    const device = DeviceSchema.parse(await this.requestRaw("/auth/ide/authorizations", { method: "POST", body: JSON.stringify({ clientName: this.options.clientName ?? "OpenCode / 研枢·研发助手", codeChallenge: challenge, codeChallengeMethod: "S256" }), signal: AbortSignal.timeout(12000) }));
     const controller = new AbortController(); const verification = new URL(device.verificationUri); verification.search = ""; verification.searchParams.set("user_code", device.userCode);
     return {
       userCode: device.userCode,

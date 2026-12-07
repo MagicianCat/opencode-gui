@@ -67,7 +67,7 @@ export const main: Plugin.MainSetup = ctx => {
     let memory: string | undefined;
     return new PlatformClient({
       apiBaseUrl: () => api.toString(),
-      clientName: "OpenCode Desktop / 研途助手",
+      clientName: "OpenCode Desktop / 研枢·研发助手",
       secrets: {
         async get() { return memory ?? (encrypted.value && canEncrypt() ? safeStorage.decryptString(Buffer.from(encrypted.value, "base64")) : undefined); },
         async store(_key, token) {
@@ -113,7 +113,7 @@ export const main: Plugin.MainSetup = ctx => {
             if (canonical !== path.parse(canonical).root && (await fs.stat(canonical)).isDirectory()) project = canonical;
           }
         } catch (error) {
-          ctx.log.write("warn", "无法验证研途助手项目位置", {
+          ctx.log.write("warn", "无法验证研枢·研发助手项目位置", {
             kind: error instanceof Error ? error.name : "UnknownError",
             code: error instanceof Error ? (error as NodeJS.ErrnoException).code ?? "" : "",
           });
@@ -135,7 +135,7 @@ export const main: Plugin.MainSetup = ctx => {
             provider.changed(window);
           } else if (encoded) provider.emit("message", encoded, window);
         },
-        log: { info() {}, error() { ctx.log.write("warn", "研途助手操作失败"); } },
+        log: { info() {}, error() { ctx.log.write("warn", "研枢·研发助手操作失败"); } },
         getSession: () => sessionKey || undefined,
         async setSession(key) { sessionKey = key ?? ""; selection.set(sessionKey); },
         async asdmRegistry(refresh) {

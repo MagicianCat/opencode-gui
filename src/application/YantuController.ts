@@ -525,7 +525,7 @@ export class YantuController {
 
   private async resourceOperation(label: string, operation: () => Promise<void>, requiresLogin = true): Promise<void> {
     if (this.state.operation) return;
-    if (requiresLogin && !this.state.authenticated) { this.notice("error", "请先登录研途助手"); return; }
+    if (requiresLogin && !this.state.authenticated) { this.notice("error", "请先登录研枢·研发助手"); return; }
     this.phase(label);
     try { await operation(); }
     catch (error) { this.notice("error", error instanceof Error ? error.message : String(error)); }

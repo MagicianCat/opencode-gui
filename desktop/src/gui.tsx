@@ -25,10 +25,10 @@ export default Plugin.define({
       if (session) ctx.layout.open(`${ctx.id}:main`, session);
     };
     ctx.add(Command, () => ({
-      id: "open", title: "打开研途助手", enabled: !!ctx.sessions.current(), run: open,
+      id: "open", title: "打开研枢·研发助手", enabled: !!ctx.sessions.current(), run: open,
     }));
     ctx.add(MenuItem, {
-      id: "open", menu: "session.panel", title: "研途助手", icon: "folder", run: open,
+      id: "open", menu: "session.panel", title: "研枢·研发助手", icon: "folder", run: open,
     });
     ctx.add(Style, `
       .yantu-panel { height: 100%; min-height: 0; position: relative; overflow: hidden; }
@@ -60,7 +60,7 @@ export default Plugin.define({
           void bound.then(() => bridge.dispatch(JSON.stringify({ instance: binding.instance, message }), { signal })).catch(() => {
             if (!signal.aborted) {
               listener?.({ type: "state", authenticated: false, osType: "MACOS", sessions: [], messages: [],
-                recommendations: [], running: false, connection: "closed", error: "研途助手主进程暂不可用。请重新打开面板。" });
+                recommendations: [], running: false, connection: "closed", error: "研枢·研发助手主进程暂不可用。请重新打开面板。" });
             }
           });
         },
@@ -75,7 +75,7 @@ export default Plugin.define({
         },
       };
       return <Show when={bindState() === "local" || bindState() === "restricted"} fallback={
-        <p role="status">{bindState() === "loading" ? "正在连接研途助手…" : "研途助手主进程暂不可用。请重新打开面板。"}</p>
+        <p role="status">{bindState() === "loading" ? "正在连接研枢·研发助手…" : "研枢·研发助手主进程暂不可用。请重新打开面板。"}</p>
       }>
         <App transport={transport} interceptLinks projectRestricted={bindState() === "restricted"} />
       </Show>;
@@ -107,7 +107,7 @@ export default Plugin.define({
       };
       return <section class="yantu-panel" data-mode={ctx.appearance.mode()}>
         <form class="yantu-settings" onSubmit={event => { event.preventDefault(); void save(); }}>
-          <h2>研途助手</h2>
+          <h2>研枢·研发助手</h2>
           <label>API 地址<input required type="url" value={api()} onInput={event => setApi(event.currentTarget.value)} /></label>
           <label>网页地址<input required type="url" value={web()} onInput={event => setWeb(event.currentTarget.value)} /></label>
           <div>
@@ -123,12 +123,12 @@ export default Plugin.define({
       </section>;
     };
 
-    ctx.add(SettingsPage, { id: "settings", title: "研途助手", icon: "folder", render: () => <SettingsView /> });
+    ctx.add(SettingsPage, { id: "settings", title: "研枢·研发助手", icon: "folder", render: () => <SettingsView /> });
     ctx.add(Panel, {
       id: "main",
       region: "side",
       width: 440,
-      list: input => input.open.includes("main") ? [{ id: "main", title: "研途助手", closable: "hover" }] : [],
+      list: input => input.open.includes("main") ? [{ id: "main", title: "研枢·研发助手", closable: "hover" }] : [],
       render: props => <div class="yantu-panel" data-mode={ctx.appearance.mode()}>
         <Show keyed when={ctx.sessions.current()?.key === props.session.key ? `${props.session.key}:${generation()}` : undefined}>
           {key => key && <Chat session={props.session} />}

@@ -142,7 +142,7 @@ export function startTelemetry(directory: string, clientVersion: string,
         retryAt = Date.now() + Math.min(300_000, interval * 2 ** Math.min(failures++, 5));
         if (!(error instanceof HttpError && [401, 403].includes(error.status)) && Date.now() - lastErrorAt > 60_000) {
           lastErrorAt = Date.now();
-          console.warn("[研途助手] 遥测暂缓", error instanceof HttpError ? `HTTP_${error.status}` : error instanceof Error ? error.name : "UNKNOWN");
+          console.warn("[研枢·研发助手] 遥测暂缓", error instanceof HttpError ? `HTTP_${error.status}` : error instanceof Error ? error.name : "UNKNOWN");
         }
       }
     } finally {

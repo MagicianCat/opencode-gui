@@ -1,6 +1,6 @@
 {
   "name": "yantu-assistant-opencode",
-  "displayName": "研途助手 OpenCode",
+  "displayName": "研枢·研发助手 OpenCode",
   "description": "连接研枢平台的 OpenCode 资源与对话扩展",
   "version": "0.5.13",
   "publisher": "skill-platform",
@@ -25,7 +25,7 @@
       "activitybar": [
         {
           "id": "yantu-assistant-opencode",
-          "title": "研途助手",
+          "title": "研枢·研发助手",
           "icon": "media/icon.svg"
         }
       ]
@@ -35,12 +35,12 @@
         {
           "type": "webview",
           "id": "yantu-assistant-opencode.chatView",
-          "name": "研途助手"
+          "name": "研枢·研发助手"
         }
       ]
     },
     "configuration": {
-      "title": "研途助手 OpenCode",
+      "title": "研枢·研发助手 OpenCode",
       "properties": {
         "yantuOpenCode.apiBaseUrl": {
           "type": "string",

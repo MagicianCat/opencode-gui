@@ -1,29 +1,29 @@
-# 研途助手 · OpenCode Desktop 原生插件
+# 研枢·研发助手 · OpenCode Desktop 原生插件
 
 ## Windows 安装
 
-1. 解压 `yantu-assistant-opencode-desktop-0.7.8-windows.zip`，将含有 `package.json` 的目录放到一个固定位置。
-2. 用 `opencode debug paths` 找到 `config` 目录，打开全局 `opencode.json` 或 `opencode.jsonc`，把插件目录的绝对路径追加到 `plugins` 数组。路径可用正斜杠，例如 `C:/Users/你的账号/OpenCodePlugins/yantu-0.7.8`。
-3. 完全退出再启动 OpenCode Desktop 2.4.3。打开项目会话，从右侧面板的 **+** 菜单选择 **研途助手**。
+1. 解压 `yantu-assistant-opencode-desktop-0.7.9-windows.zip`，将含有 `package.json` 的目录放到一个固定位置。
+2. 用 `opencode debug paths` 找到 `config` 目录，打开全局 `opencode.json` 或 `opencode.jsonc`，把插件目录的绝对路径追加到 `plugins` 数组。路径可用正斜杠，例如 `C:/Users/你的账号/OpenCodePlugins/yantu-0.7.9`。
+3. 完全退出再启动 OpenCode Desktop 2.4.3。打开项目会话，从右侧面板的 **+** 菜单选择 **研枢·研发助手**。
 
-Windows 使用原 TkCoding Windows 安装包同款研枢地址。API 为 `http://10.154.76.195/api/v1`，网页为 `http://10.154.76.195`。同一插件 ID 已保存的地址会继续优先使用，可在研途助手设置页点击 **恢复默认值** 后保存。此包从 macOS 构建，Windows 真机待验。
+Windows 使用原 TkCoding Windows 安装包同款研枢地址。API 为 `http://10.154.76.195/api/v1`，网页为 `http://10.154.76.195`。同一插件 ID 已保存的地址会继续优先使用，可在研枢·研发助手设置页点击 **恢复默认值** 后保存。此包从 macOS 构建，Windows 真机待验。
 
 ## 安装与试用
 
 当前测试目标为本机 macOS Apple Silicon，OpenCode Desktop **2.4.3**，对应背景 CLI 和 GUI SDK **2.4.3**。Linux、Windows 与其他 Desktop 版本待验证。
 
-1. 解压发布的 `yantu-assistant-opencode-desktop-0.7.8.tgz`，将其中包含 `package.json` 的目录放在稳定位置，例如 `~/.config/opencode/gui-plugins/yantu-0.7.8`。也可直接使用交付的预构建目录。
+1. 解压发布的 `yantu-assistant-opencode-desktop-0.7.9.tgz`，将其中包含 `package.json` 的目录放在稳定位置，例如 `~/.config/opencode/gui-plugins/yantu-0.7.9`。也可直接使用交付的预构建目录。
 2. 在 OpenCode 的全局 `opencode.json` 或 `opencode.jsonc` 中，把该目录的**绝对路径**追加到现有 `plugins` 数组。
 
    ```json
    {
-     "plugins": ["/Users/<你的账号>/.config/opencode/gui-plugins/yantu-0.7.8"]
+     "plugins": ["/Users/<你的账号>/.config/opencode/gui-plugins/yantu-0.7.9"]
    }
    ```
 
-3. 完全退出并重新打开 OpenCode Desktop。在 **Settings → Extensions → Plugins** 检查插件，再打开一个 OpenCode 会话。从右侧面板的 **+** 菜单选择 **研途助手**，也可用命令面板中的 **打开研途助手**。
-4. 在设置页的 **研途助手** 检查平台地址，回到侧栏点 **登录研途助手**。本地测试默认 API 为 `http://127.0.0.1:8090/api/v1`，网页为 `http://127.0.0.1:5173`。安装项目资源前会再次验证项目归属。远程或未验证的会话可使用平台问答、历史、Wiki 与本机全局 Skill。
-5. 可以用 `shasum -a 256 -c yantu-assistant-opencode-desktop-0.7.8.tgz.sha256` 验证下载。
+3. 完全退出并重新打开 OpenCode Desktop。在 **Settings → Extensions → Plugins** 检查插件，再打开一个 OpenCode 会话。从右侧面板的 **+** 菜单选择 **研枢·研发助手**，也可用命令面板中的 **打开研枢·研发助手**。
+4. 在设置页的 **研枢·研发助手** 检查平台地址，回到侧栏点 **登录研枢·研发助手**。本地测试默认 API 为 `http://127.0.0.1:8090/api/v1`，网页为 `http://127.0.0.1:5173`。安装项目资源前会再次验证项目归属。远程或未验证的会话可使用平台问答、历史、Wiki 与本机全局 Skill。
+5. 可以用 `shasum -a 256 -c yantu-assistant-opencode-desktop-0.7.9.tgz.sha256` 验证下载。
 
 插件使用 Desktop 自带的 GUI 运行时。发行目录包含预构建的 GUI 和 Server 入口，员工设备可直接加载解压后的目录。飞书授权在系统浏览器完成，刷新凭据通过 Electron 安全存储加密。安装 Skill 和 ASDM 后可重新打开 OpenCode 会话核对资源。
 
@@ -37,7 +37,7 @@ Windows 使用原 TkCoding Windows 安装包同款研枢地址。API 为 `http:/
 
 ## 升级或移除
 
-完成正在执行的安装后，退出 Desktop，将配置中的路径切换到新版目录或移除该条目，再启动 Desktop。回退时把路径切回旧版目录。已安装的 Skill、ASDM 和 Wiki 文件保留在原有位置。移除前可在研途助手历史菜单退出登录。
+完成正在执行的安装后，退出 Desktop，将配置中的路径切换到新版目录或移除该条目，再启动 Desktop。回退时把路径切回旧版目录。已安装的 Skill、ASDM 和 Wiki 文件保留在原有位置。移除前可在研枢·研发助手历史菜单退出登录。
 
 ## 开发构建
 
