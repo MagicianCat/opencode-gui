@@ -54,9 +54,13 @@ export function readSessions(SQLite: typeof DatabaseSync, filename: string, sinc
           json_object('name', json_extract(data,'$.name'), 'state', json_object(
             'status', json_extract(data,'$.state.status'),
             'time', json_object('start', json_extract(data,'$.state.time.start')),
-            'metadata', json_object('directory', json_extract(data,'$.state.metadata.directory')),
+            'metadata', json_object('directory', json_extract(data,'$.state.metadata.directory'),
+              'exit', json_extract(data,'$.state.metadata.exit')),
             'input', json_object('path', json_extract(data,'$.state.input.path'),
-              'filePath', json_extract(data,'$.state.input.filePath')))) AS data
+              'filePath', json_extract(data,'$.state.input.filePath'),
+              'workdir', json_extract(data,'$.state.input.workdir'),
+              'command', CASE WHEN json_extract(data,'$.name') IN ('shell','bash')
+                THEN substr(json_extract(data,'$.state.input.command'), 1, 8193) END))) AS data
         FROM session_part WHERE session_id = ? AND time_created >= ? AND type = 'tool'
         ORDER BY time_updated, ordinal`).all(session.id, startedAt) as unknown as ToolRow[];
       return { session, messages, tools };

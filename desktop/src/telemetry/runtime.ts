@@ -1,3 +1,4 @@
+import { eventUuid } from "./skillAccess";
 import { randomUUID, createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
@@ -67,6 +68,12 @@ export function startTelemetry(directory: string, clientVersion: string,
         });
         resetAt = undefined;
       }
+      if (!setting(`skill-access-v1:${scope}`)) {
+        transaction(store, () => {
+          store!.prepare("UPDATE scopes SET time = since, cursor = '' WHERE id = ?").run(scope);
+          set(`skill-access-v1:${scope}`, "1");
+        });
+      }
       const progress = store.prepare("SELECT since, time, cursor FROM scopes WHERE id = ?").get(scope)!;
       const since = Number(progress.since);
       let time = Number(progress.time);
@@ -90,17 +97,21 @@ export function startTelemetry(directory: string, clientVersion: string,
         store.prepare("UPDATE scopes SET time = ?, cursor = '' WHERE id = ?").run(rewind, scope);
         set("sweepAt", String(Date.now()));
       }
-      // Recover commands captured before the OpenCode menu reporting convention was adopted.
-      const deferredCommands = store.prepare(`
-        SELECT id, payload FROM outbox
-        WHERE scope = ? AND route = 'command-usage-events' AND state = 'TRIGGER_TYPE_UNAVAILABLE'
+      // Requeue previously rejected event IDs with their deterministic UUID representation.
+      const legacyEvents = store.prepare(`
+        SELECT id, route, payload, state FROM outbox
+        WHERE scope = ? AND route IN ('command-usage-events', 'skill-usage-events')
+          AND state IN ('TRIGGER_TYPE_UNAVAILABLE', 'HTTP_400', 'pending')
+          AND length(json_extract(payload, '$.eventId')) = 64
         ORDER BY rowid LIMIT 20
       `).all(scope);
-      if (deferredCommands.length) {
+      if (legacyEvents.length) {
         transaction(store, () => {
-          for (const row of deferredCommands) {
-            enqueue(store!, scope, { id: String(row.id), route: "command-usage-events",
-              body: { ...JSON.parse(String(row.payload)), triggerType: "MENU" } });
+          for (const row of legacyEvents) {
+            const body = JSON.parse(String(row.payload));
+            if (row.route === "command-usage-events") body.triggerType = "MENU";
+            body.eventId = eventUuid(body.eventId);
+            enqueue(store!, scope, { id: String(row.id), route: row.route as Route, body });
           }
         });
       }

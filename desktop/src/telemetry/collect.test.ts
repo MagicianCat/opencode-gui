@@ -19,6 +19,14 @@ describe("OpenCode telemetry", () => {
         source: "yantu-platform", skillKey: "platform-skill", skillVersionId: 42, installationId: "install",
         installedAt: new Date(100).toISOString(),
       }));
+      const fileSkill = path.join(root, ".opencode", "skills", "code-review");
+      await mkdir(fileSkill, { recursive: true });
+      const reviewedFile = path.join(fileSkill, "SKILL.md");
+      await writeFile(reviewedFile, "# Review");
+      await writeFile(path.join(fileSkill, ".yantu-platform-skill.json"), JSON.stringify({
+        source: "yantu-platform", skillKey: "code-review", skillVersionId: 43,
+        installedAt: new Date(100).toISOString(),
+      }));
       const filename = path.join(root, "opencode.db");
       const db = new DatabaseSync(filename);
       try {
@@ -46,14 +54,20 @@ describe("OpenCode telemetry", () => {
           name: "skill", state: { status: "completed", input: { id: "different-local-name" }, metadata: { directory: skill }, output: "PRIVATE OUTPUT" },
         }));
         part.run("failed-tool", 2, 460, JSON.stringify({ name: "read", state: { status: "error" } }));
+        part.run("cat-skill", 3, 470, JSON.stringify({
+          name: "shell", state: { status: "completed", input: { command: 'cat ".opencode/skills/code-review/SKILL.md"' } },
+        }));
+        part.run("read-skill", 4, 480, JSON.stringify({
+          name: "read", state: { status: "completed", input: { path: reviewedFile } },
+        }));
       } finally { db.close(); }
       const [batch] = readSessions(DatabaseSync, filename, 1, "", 1);
       const events = await collect(batch, 1, "desktop-install", root, "2.4.3");
       const generation = events.find(event => event.route === "generations");
       expect(generation?.body).toMatchObject({
-        status: "COMPLETED", durationMs: 600, toolCallCount: 2, toolFailureCount: 1, modelId: "provider/model",
+        status: "COMPLETED", durationMs: 600, toolCallCount: 4, toolFailureCount: 1, modelId: "provider/model",
         usage: { totalTokens: 40, modelCallCount: 2, lastTokens: 20, quality: "EXACT" },
-        skillKeys: ["platform-skill"],
+        skillKeys: ["platform-skill", "code-review"],
       });
       expect(events.find(event => event.route === "skill-usage-events")?.body).toMatchObject({
         generationId: generation?.id, localDirectory: "REDACTED", skillKey: "platform-skill", skillVersionId: 42,
@@ -64,6 +78,12 @@ describe("OpenCode telemetry", () => {
           reqId: "REQ-123", reqIdSource: "ARGUMENT",
         },
       });
+      const reported = events.filter(event => event.route === "skill-usage-events");
+      expect(reported).toHaveLength(2);
+      expect(reported[1].body).toMatchObject({ skillKey: "code-review", skillVersionId: 43 });
+      for (const event of events.filter(event => event.route !== "generations")) {
+        expect(event.body.eventId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+      }
       expect(JSON.stringify({ batch, events })).not.toContain("PRIVATE");
       expect(readSessions(DatabaseSync, filename, 999, "session", 1)).toEqual([]);
       expect(await collect(batch, 201, "desktop-install", root, "2.4.3")).toEqual([]);
@@ -145,7 +165,7 @@ it("persists a failed upload and retries it only for the original account", asyn
     try {
       const scope = migration.prepare("SELECT id FROM scopes").get()!.id;
       migration.prepare(`INSERT INTO outbox VALUES (?, 'old-asdm', 'command-usage-events', ?, 'old', 1, 'TRIGGER_TYPE_UNAVAILABLE')`)
-        .run(scope, JSON.stringify({ eventId: "old-asdm", commandName: "review", evidenceType: "STRUCTURED_COMMAND" }));
+        .run(scope, JSON.stringify({ eventId: "a".repeat(64), commandName: "review", evidenceType: "STRUCTURED_COMMAND" }));
     } finally { migration.close(); }
 
     account = "2";
@@ -162,7 +182,7 @@ it("persists a failed upload and retries it only for the original account", asyn
     runtime = startTelemetry(queue, "2.4.3", current);
     await vi.waitFor(() => expect(postTelemetry).toHaveBeenCalledTimes(3));
     expect(postTelemetry.mock.calls[2].slice(0, 3)).toEqual(["1", "command-usage-events", {
-      eventId: "old-asdm", commandName: "review", evidenceType: "STRUCTURED_COMMAND", triggerType: "MENU",
+      eventId: "aaaaaaaa-aaaa-8aaa-aaaa-aaaaaaaaaaaa", commandName: "review", evidenceType: "STRUCTURED_COMMAND", triggerType: "MENU",
     }]);
     expect(postTelemetry.mock.calls[1].slice(0, 3)).toEqual(postTelemetry.mock.calls[0].slice(0, 3));
   } finally {

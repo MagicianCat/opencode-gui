@@ -1,3 +1,4 @@
+import { accessedSkills, eventUuid } from "./skillAccess";
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import * as path from "node:path";
@@ -113,7 +114,7 @@ export async function collect(batch: SessionBatch, since: number, installation: 
       const reqId = argument ?? requirementFromFiles(toolData, session.directory);
       // Report all OpenCode ASDM invocations in the platform's menu category.
       events.push({ id, route: "command-usage-events", body: {
-        ...common, eventId: id, installationId: installation, commandName, toolsetName,
+        ...common, eventId: eventUuid(id), installationId: installation, commandName, toolsetName,
         asdmAssetId: count(evidence.asdmAssetId) || undefined, invokedAt: iso(user.time_created),
         commandVersion: string(evidence.commandVersion, 64),
         evidenceType: "STRUCTURED_COMMAND", projectKey: project.projectKey, reqId,
@@ -124,20 +125,29 @@ export async function collect(batch: SessionBatch, since: number, installation: 
     if (!status) continue;
     const invocationMetrics = [];
     const { usage, modelId, modelName, agentType } = usageFrom(assistants);
-    for (const [callId, row] of uniqueTools) {
-      const tool = parse(row.data);
+    const attributed = new Set<string>();
+    const completed = [...uniqueTools].map(([callId, row]) => ({ callId, row, tool: parse(row.data) }))
+      .filter(({ tool }) => fields(tool.state).status === "completed");
+    for (const { callId, row, tool } of completed.sort((a, b) => Number(b.tool.name === "skill") - Number(a.tool.name === "skill"))) {
       const state = fields(tool.state);
-      const directory = string(fields(state.metadata).directory, 4096);
-      if (tool.name !== "skill" || state.status !== "completed" || !directory) continue;
+      const metadata = fields(state.metadata);
+      if ((tool.name === "shell" || tool.name === "bash") && typeof metadata.exit === "number" && metadata.exit !== 0) continue;
+      const directory = string(metadata.directory, 4096);
+      const native = tool.name === "skill";
+      const directories = native ? (directory ? [directory] : [])
+        : await accessedSkills(session.directory, session.worktree, tool.name, fields(state.input));
       const calledAt = timestamp(fields(state.time).start) ?? row.time_created;
-      const skill = await skillMarker(directory, calledAt);
-      if (!skill) continue;
-      const id = digest(generationId, "skill", callId);
-      const invokedAt = iso(calledAt);
-      events.push({ id, route: "skill-usage-events", body: {
-        ...common, ...skill, eventId: id, localDirectory: "REDACTED", invokedAt, agentType, model: modelName,
-      } });
-      invocationMetrics.push({ skillKey: skill.skillKey, skillVersionId: skill.skillVersionId, invokedAt });
+      for (const candidate of directories) {
+        const skill = await skillMarker(candidate, calledAt);
+        if (!skill || (!native && attributed.has(skill.skillKey))) continue;
+        attributed.add(skill.skillKey);
+        const id = native ? digest(generationId, "skill", callId) : digest(generationId, "skill-access", skill.skillKey);
+        const invokedAt = iso(calledAt);
+        events.push({ id, route: "skill-usage-events", body: {
+          ...common, ...skill, eventId: eventUuid(id), localDirectory: "REDACTED", invokedAt, agentType, model: modelName,
+        } });
+        invocationMetrics.push({ skillKey: skill.skillKey, skillVersionId: skill.skillVersionId, invokedAt });
+      }
     }
     const snapshot = assistants.map(row => fields(parse(row.data).snapshot));
     const first = string(snapshot[0]?.start);
