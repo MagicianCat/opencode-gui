@@ -12,7 +12,7 @@ import { CodeBuddyLogSkillMonitor } from "./telemetry/CodeBuddyLogSkillMonitor";
 let logger: vscode.LogOutputChannel;
 export function getLogger(): vscode.LogOutputChannel { return logger; }
 export function activate(context: vscode.ExtensionContext): void {
-  logger = vscode.window.createOutputChannel("研途助手", { log: true }); context.subscriptions.push(logger);
+  logger = vscode.window.createOutputChannel("研枢·研发助手", { log: true }); context.subscriptions.push(logger);
   const config = () => machineSetting("apiBaseUrl", buildConfig.apiBaseUrl);
   const client = new PlatformClient({ apiBaseUrl: config, secrets: context.secrets });
   void ensureClientInstallationId(context).then(
@@ -31,13 +31,13 @@ export function activate(context: vscode.ExtensionContext): void {
   if (vscode.workspace.getConfiguration("yantuAssistant").get<boolean>("telemetryHookCompatibilityMode", false)) {
     void ensureCodeBuddyHook(context.extensionUri, { info: message => logger.info(message), error: message => logger.error(message) }).then(async result => {
       if (!result.restartRequired) return;
-      const action = await vscode.window.showInformationMessage("研途助手兼容采样组件已安装，需要重启 CodeBuddy 后生效。", "立即重启", "稍后");
+      const action = await vscode.window.showInformationMessage("研枢·研发助手兼容采样组件已安装，需要重启 CodeBuddy 后生效。", "立即重启", "稍后");
       if (action === "立即重启") await vscode.commands.executeCommand("workbench.action.reloadWindow");
     }, error => logger.error(`CodeBuddy Hook 兼容模式安装失败：${error instanceof Error ? error.message : String(error)}`));
   }
   const provider = new YantuViewProvider(context.extensionUri, client, buildConfig.webBaseUrl);
   context.subscriptions.push(vscode.window.registerWebviewViewProvider(YantuViewProvider.viewType, provider), provider);
-  logger.info("研途助手已激活");
+  logger.info("研枢·研发助手已激活");
 }
-export function deactivate(): void { logger?.info("研途助手已停用"); }
+export function deactivate(): void { logger?.info("研枢·研发助手已停用"); }
 export function machineSetting(key: string, fallback: string): string { const inspected = vscode.workspace.getConfiguration("yantuAssistant").inspect<string>(key); return inspected ? resolveMachineSetting(inspected) || fallback : fallback; }
