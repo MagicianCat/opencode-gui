@@ -191,6 +191,41 @@ describe("AsdmInstaller", () => {
     expect(existsSync(path.join(root, ".asdm/toolsets/a-b/actions/c.md"))).toBe(false);
   });
 
+  it("replaces project ASDM commands only after confirmation", async () => {
+    const root = project();
+    const installer = new DynamicAsdmInstaller();
+    const stale = ".asdm/toolsets/design/actions/stale.md";
+    const next = ".asdm/toolsets/another/actions/fresh.md";
+    await installer.install(archive({ [source]: "old", [stale]: "old" }), root, 42, async () => true);
+    const confirm = vi.fn(async () => false);
+    const archiveBytes = archive({ [source]: "replaced", [next]: "new" });
+    await expect(installer.install(archiveBytes, root, 43, confirm)).resolves.toBeUndefined();
+    expect(confirm.mock.calls[0]).toEqual([["fresh", "asdm-design-review"], 2,
+      ["/review 已占用，改用 /asdm-design-review"], true]);
+    expect(await installer.status(root)).toEqual({ "42": "installed" });
+    expect(readFileSync(path.join(root, source), "utf8")).toBe("old");
+    expect(existsSync(path.join(root, next))).toBe(false);
+    await installer.install(archiveBytes, root, 43, async () => true);
+    expect(await installer.status(root)).toEqual({ "43": "installed" });
+    expect(existsSync(path.join(root, stale))).toBe(false);
+    expect(readFileSync(path.join(root, source), "utf8")).toBe("replaced");
+  });
+
+  it("replaces legacy generated commands and leaves custom commands intact", async () => {
+    const root = project();
+    await new AsdmInstaller().install(archive({ [source]: "old" }), root, 42);
+    const custom = path.join(root, ".opencode/commands/custom.md");
+    writeFileSync(custom, "local");
+    const installer = new DynamicAsdmInstaller();
+    const newAction = ".asdm/toolsets/another/actions/fresh.md";
+    const confirm = vi.fn(async () => true);
+    await installer.install(archive({ [newAction]: "fresh" }), root, 43, confirm);
+    expect(confirm).toHaveBeenCalledWith(["fresh"], 1, [], true);
+    expect(existsSync(path.join(root, command))).toBe(false);
+    expect(readFileSync(custom, "utf8")).toBe("local");
+    expect(await installer.status(root)).toEqual({ "43": "installed" });
+  });
+
   it("excludes the entire legacy toolset and previews only usable fallback names", async () => {
     const root = project();
     const legacyRoot = ".asdm/toolsets/action-to-codebuddy";
@@ -204,7 +239,7 @@ describe("AsdmInstaller", () => {
     await installer.install(zip, root, 42, confirm);
     expect(confirm).toHaveBeenCalledWith(["asdm-design-review"], 1, [
       "/review 已占用，改用 /asdm-design-review",
-    ]);
+    ], false);
     expect(existsSync(path.join(root, legacyRoot))).toBe(false);
     expect(readFileSync(path.join(root, source), "utf8")).toBe("Original");
 

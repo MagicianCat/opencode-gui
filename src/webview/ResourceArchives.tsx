@@ -18,7 +18,7 @@ export function ResourceArchives(props: {
           <span>{item.title}</span>
           <button class="primary compact" disabled={props.disabled} onClick={() => {
             if (props.runKey) props.post({ type: "use-resource-archive", runKey: props.runKey, itemId: item.itemId });
-          }}>{item.type === "ASDM-TOOL" ? "一键安装" : "下载"}</button>
+          }}>{item.type === "ASDM-TOOL" || item.type === "RULES" ? "一键安装" : "下载"}</button>
         </div>}</For>
         <Show when={props.items.length > 1 && props.items.length <= 20 && props.items.every(item => item.type === "DOCUMENT")}>
           <button class="primary compact" disabled={props.disabled} onClick={() => {

@@ -10,7 +10,7 @@ import {
 import { allocateCommands, requireUniqueFullNames } from "./AsdmBindings";
 import { readSafeZip } from "./SafeZip";
 
-type Confirm = (commands: string[], count: number, notes: readonly string[]) => Promise<boolean>;
+type Confirm = (commands: string[], count: number, notes: readonly string[], replacing?: boolean) => Promise<boolean>;
 const excludedToolset = ".asdm/toolsets/action-to-codebuddy";
 const excluded = (name: string) => name === excludedToolset || name.startsWith(excludedToolset + "/");
 const verifiedHashes = (files: Map<string, Buffer>) => Object.fromEntries([...files].map(([name, bytes]) => [name, hash(bytes)]));
@@ -32,11 +32,15 @@ export class DynamicAsdmInstaller extends AsdmInstaller {
     return result;
   }
 
-  override async install(archive: Buffer, root: string, id: number, confirm: Confirm, external: readonly string[] = []): Promise<string[] | undefined> {
+  override async install(archive: Buffer, root: string, id: number, confirm: Confirm, external: readonly string[] = [], inherited = false): Promise<string[] | undefined> {
     await requireAsdmIdle(root);
     const loaded = await loadManifest(root);
-    if (loaded?.value.version === 1) throw new Error("请先升级项目中已安装的旧版 ASDM 命令");
-    const manifest: DynamicManifest = loaded?.value ?? { version: 2, mode: "server-command", revision: 0, assets: {} };
+    const oldAssets = Object.values(loaded?.value.assets ?? {});
+    const replacing = inherited || oldAssets.some(asset => Object.keys(asset.commands).length > 0);
+    const manifest: DynamicManifest = {
+      version: 2, mode: "server-command",
+      revision: (loaded?.value.version === 2 ? loaded.value.revision : 0) + 1, assets: {},
+    };
 
     const entries = readSafeZip(archive);
     const roots = new Set(entries.flatMap(entry => {
@@ -63,29 +67,27 @@ export class DynamicAsdmInstaller extends AsdmInstaller {
     }
     if (!Object.keys(commands).length) throw new Error("工具包没有可安装的 OpenCode action");
 
-    const previous = manifest.assets[id]?.files ?? {};
-    const owners = Object.entries(manifest.assets).filter(([key]) => key !== String(id));
+    const previous = new Map(oldAssets.flatMap(asset => Object.entries(asset.files)));
     const changes: AsdmChanges = new Map();
-    for (const name of new Set([...files.keys(), ...Object.keys(previous)])) {
+    for (const name of new Set([...files.keys(), ...previous.keys()])) {
       const before = await readTarget(root, name);
       const after = files.get(name);
-      const shared = owners.some(([, owner]) => Object.prototype.hasOwnProperty.call(owner.files, name));
-      if (shared && !after) continue;
-      if (excluded(name) && before && hash(before) !== previous[name]) continue;
       if (before && after?.equals(before)) continue;
-      if (shared || (before && hash(before) !== previous[name])) throw new Error(`ASDM 安装冲突：${name}`);
+      if (before && hash(before) !== previous.get(name)) {
+        if (after || oldCommandPath(name)) throw new Error(`ASDM 安装冲突：${name}`);
+        continue;
+      }
       if (before || after) changes.set(name, { before, after });
     }
     manifest.assets[id] = { files: verifiedHashes(files), commands };
-    manifest.revision++;
     requireUniqueFullNames(manifest);
-    const plan = allocateCommands(manifest, external).status.filter(action => Object.prototype.hasOwnProperty.call(commands, action.actionPath));
+    const plan = allocateCommands(manifest, external).status;
     const names = plan.flatMap(action => action.preferred ? [action.preferred] : []);
     for (const action of plan) {
       if (action.reason === "SHORT_NAME_CONFLICT") conflictHints.push(`/${action.shortName} 已占用，改用 /${action.fullName}`);
     }
     await this.prepareCommit(root, changes, manifest, loaded?.bytes);
-    if (!await confirm(names, files.size, conflictHints)) return;
+    if (!await confirm(names, files.size, conflictHints, replacing)) return;
     await commitAsdm(root, changes, id);
     const emptyCandidates = new Set<string>();
     for (const name of changes.keys()) {

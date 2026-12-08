@@ -1,3 +1,4 @@
+import { installOpenCodeRules } from "../skills/OpenCodeRulesInstaller";
 import * as path from "node:path";
 import * as os from "node:os";
 import { existsSync, lstatSync, promises as fs } from "node:fs";
@@ -465,6 +466,10 @@ export class YantuController {
       });
       return;
     }
+    if (item.type === "RULES") {
+      await this.installProjectRules(item.title, runKey, itemId);
+      return;
+    }
     const format = item.type === "DOCUMENT" ? "md" : "zip";
     const name = item.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim().slice(0, 160) || "resource";
     const filename = name.toLowerCase().endsWith(`.${format}`) ? name : `${name}.${format}`;
@@ -474,24 +479,39 @@ export class YantuController {
     this.notice("info", "已下载资源");
   }
 
+  private async installProjectRules(title: string, runKey: string, itemId: string): Promise<void> {
+    if (!this.projectRoot()) throw new Error("请先打开本地项目，再安装规约");
+    const root = await this.chooseProjectRoot("规约");
+    if (!root) return;
+    this.phase("正在下载规约…");
+    const bytes = await this.client.downloadResourceArchive(runKey, itemId, "zip");
+    const installed = await this.host.withWriteLock(root, async () => {
+      if (this.disposed || this.projectRoot() !== root) throw new Error("目标项目已变化");
+      return installOpenCodeRules(bytes, root, async (count, overwrites) => {
+        const replaced = overwrites.length ? `\n将覆盖 ${overwrites.length} 个文件：\n${overwrites.slice(0, 10).join("\n")}` : "";
+        const accepted = await this.host.confirm(`安装 ${title} 为项目常驻规约？`,
+          `工作区：${root}\nOpenCode 将自动加载 ${count} 个规约文件。${replaced}`, "安装");
+        if (this.disposed || this.projectRoot() !== root) throw new Error("目标项目已变化");
+        return accepted;
+      });
+    });
+    if (installed !== undefined) this.notice("info", `已配置 ${installed} 个项目规约。请重新打开项目会话以加载规约。`);
+  }
+
   private async installAsdmTool(assetId: number, resource?: { title: string; download: () => Promise<Buffer> }): Promise<void> {
     if (!this.projectRoot()) throw new Error("请先打开本地项目，再安装 ASDM 工具包");
     const root = await this.chooseProjectRoot("ASDM");
     if (!root) return;
     const registry = await this.requireAsdmRegistry();
-    if (registry?.manifestVersion === 1) {
-      this.state.asdmRegistration = "migration";
-      this.sendState();
-      throw new Error("请先升级项目中已安装的旧版 ASDM 命令");
-    }
     const title = resource?.title ?? await this.client.asdmToolMetadata(assetId).then(value => value.wikiTitle ?? value.filename);
     this.phase("正在下载 ASDM 工具包…");
     const bytes = await (resource ? resource.download() : this.client.downloadAsdmTool(assetId));
-    const confirm = async (_commands: string[], count: number, conflictHints: readonly string[]) => {
+    const confirm = async (_commands: string[], count: number, conflictHints: readonly string[], replacing = false) => {
       const note = this.host.asdmRegistry && conflictHints.length ? `\n命令冲突：${conflictHints.join("、")}` : "";
+      const replacement = replacing ? "确认后，当前工作区只注册新工具包的 ASDM 命令。\n" : "";
       const answer = await this.host.confirm(
-        `安装 ${title}？`,
-        `工作区：${root}\n文件：${count} 个${note}`, "安装",
+        replacing ? `用 ${title} 覆盖现有 ASDM 命令？` : `安装 ${title}？`,
+        `${replacement}工作区：${root}\n文件：${count} 个${note}`, replacing ? "确认覆盖" : "安装",
       );
       if (!answer) return false;
       if (this.disposed || this.projectRoot() !== root) throw new Error("目标项目已从工作区移除");
@@ -499,7 +519,7 @@ export class YantuController {
       return true;
     };
     const names = await this.host.withWriteLock(root, () => this.asdmInstaller instanceof DynamicAsdmInstaller
-      ? this.asdmInstaller.install(bytes, root, assetId, confirm, registry?.externalCommands)
+      ? this.asdmInstaller.install(bytes, root, assetId, confirm, registry?.externalCommands, registry?.manifestVersion === 2 && registry.actions.length > 0)
       : this.asdmInstaller.install(bytes, root, assetId, confirm));
     if (!names) return;
     if (this.host.asdmRegistry) {
