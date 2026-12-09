@@ -38,19 +38,21 @@ export class CodeBuddyStructuredSessionScanner {
   private readonly dataRoot: string;
   private readonly cursorFile: string;
   private readonly backfillMs: number;
+  private readonly notBeforeMs: number;
   private readonly now: () => Date;
   private readonly fingerprints: Record<string, string> = {};
   private initialized = false;
   private pending: Record<string, string> = {};
 
   constructor(options: { homeDirectory?: string; localAppDataDirectory?: string; backfillDays?: number;
-    cursorName?: string; now?: () => Date } = {}) {
+    cursorName?: string; telemetryRoot?: string; notBeforeMs?: number; now?: () => Date } = {}) {
     const home = options.homeDirectory ?? os.homedir();
     this.dataRoot = path.join(options.localAppDataDirectory ?? process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local"),
       "CodeBuddyExtension", "Data");
-    this.cursorFile = path.join(home, ".codebuddy", "yantu-assistant", "telemetry",
+    this.cursorFile = path.join(options.telemetryRoot ?? path.join(home, ".codebuddy", "yantu-assistant", "telemetry"),
       options.cursorName ?? "structured-cursor.json");
     this.backfillMs = (options.backfillDays ?? 7) * 24 * 60 * 60 * 1000;
+    this.notBeforeMs = options.notBeforeMs ?? 0;
     this.now = options.now ?? (() => new Date());
   }
 
@@ -94,7 +96,7 @@ export class CodeBuddyStructuredSessionScanner {
             const requestId = string(request?.id);
             const startedAt = timestamp(request?.startedAt);
             if (!requestId || !startedAt) continue;
-            const withinBackfill = Date.parse(startedAt) >= this.now().getTime() - this.backfillMs;
+            const withinBackfill = Date.parse(startedAt) >= Math.max(this.notBeforeMs, this.now().getTime() - this.backfillMs);
             const state = string(request?.state)?.toLowerCase();
             const status = state === "complete" ? "COMPLETED" : state === "failed" ? "FAILED" :
               state === "cancelled" || state === "canceled" ? "CANCELLED" : "RUNNING";

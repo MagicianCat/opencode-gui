@@ -12,7 +12,7 @@ import { parseBundleDescriptor, SkillInstaller } from "./skills/SkillInstaller";
 import { installRules } from "./skills/RulesInstaller";
 import { AsdmInstaller } from "./skills/AsdmInstaller";
 import { ensureProjectIgnored } from "./skills/ProjectGitignore";
-import { getLogger, machineSetting } from "./extension";
+import { getLogger } from "./extension";
 import { SerialTaskQueue } from "./utils/SerialTaskQueue";
 
 interface ViewState { authenticated: boolean; loginPending?: boolean; userCode?: string; osType: OsType; sessions: Session[]; currentSessionKey?: string; currentRunKey?: string; messages: ChatMessage[]; recommendations: Recommendation[]; asdmInstalled?: boolean; skillUpdates: SkillUpdate[]; updatesChecking: boolean; updatesInstalling: boolean; updateError?: string; running: boolean; cancelled?: boolean; connection: "idle" | "connecting" | "connected" | "reconnecting" | "closed"; error?: string; }
@@ -29,7 +29,8 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
   private readonly workspaceListeners: vscode.Disposable[] = [];
   private state: ViewState = { authenticated: false, osType: detectOs(), sessions: [], messages: [], recommendations: [], skillUpdates: [], updatesChecking: false, updatesInstalling: false, running: false, connection: "idle" };
   private updateCandidates: UpdateCandidate[] = [];
-  constructor(private readonly extensionUri: vscode.Uri, private readonly client: PlatformClient, private readonly defaultWebBaseUrl: string) {}
+  constructor(private readonly extensionUri: vscode.Uri, private readonly client: PlatformClient, private readonly defaultWebBaseUrl: string,
+    private readonly environmentLabel?: string, private readonly chooseEnvironment?: () => Promise<void>) {}
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view; view.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "out")] }; view.webview.html = this.html(view.webview);
     if (!this.workspaceListeners.length) { this.workspaceListeners.push(vscode.window.onDidChangeActiveTextEditor(() => this.sendState()), vscode.workspace.onDidChangeWorkspaceFolders(() => this.sendState())); }
@@ -40,6 +41,7 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
   private async handle(message: WebviewMessage): Promise<void> {
     switch (message.type) {
       case "ready": case "refresh": await this.bootstrap(); break;
+      case "settings": await this.chooseEnvironment?.(); break;
       case "login": await this.login(); break;
       case "logout": this.loginAttempt?.cancel(); this.closeRunStream(); await this.client.logout(); this.updateCandidates = []; this.state = { ...this.state, authenticated: false, loginPending: false, userCode: undefined, sessions: [], messages: [], recommendations: [], skillUpdates: [], updatesChecking: false, updatesInstalling: false, running: false, currentRunKey: undefined, currentSessionKey: undefined }; this.sendState(); break;
       case "new-session": await this.newSession(); break;
@@ -264,7 +266,7 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
   private async unmarkedCollisions(skillKeys: string[], directory: string): Promise<string[]> { const collisions: string[] = []; for (const key of skillKeys) { const target = path.join(directory, key); if (!existsSync(target)) continue; try { const marker = JSON.parse(readFileSync(path.join(target, ".yantu-platform-skill.json"), "utf8")) as Record<string, unknown>; if (marker.source === "yantu-platform") continue; } catch { /* no marker */ } collisions.push(key); } return collisions; }
   private projectRoot(): string | undefined { const active = vscode.window.activeTextEditor && vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri); return active?.uri.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath; }
   private async chooseProjectRoot(placeHolder = "选择要安装 Skill 的工作区"): Promise<string | undefined> { const active = vscode.window.activeTextEditor && vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri); if (active) return active.uri.fsPath; const folders = vscode.workspace.workspaceFolders ?? []; if (folders.length <= 1) return folders[0]?.uri.fsPath; const picked = await vscode.window.showQuickPick(folders.map(folder => ({ label: folder.name, description: folder.uri.fsPath, value: folder.uri.fsPath })), { placeHolder }); return picked?.value; }
-  private webBaseUrl(): string { return validateServiceBaseUrl(machineSetting("webBaseUrl", this.defaultWebBaseUrl)).toString(); }
+  private webBaseUrl(): string { return validateServiceBaseUrl(this.defaultWebBaseUrl).toString(); }
   private readonly archiveQueue = new SerialTaskQueue(error => this.fail(error));
 
   private async useResourceArchive(runKey: string, itemId: string): Promise<void> {
@@ -354,7 +356,7 @@ export class YantuViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       this.ignoredAsdmRoots.add(root);
       void this.asdmInstaller.ensureIgnored(root).catch(error => { this.ignoredAsdmRoots.delete(root); getLogger().error(formatDiagnosticError(error)); });
     }
-    void this.post({ type: "state", ...this.state });
+    void this.post({ type: "state", ...this.state, environmentLabel: this.environmentLabel });
   }
   private post(message: HostMessage): Thenable<boolean> | undefined { return this.view?.webview.postMessage(message); }
   private html(webview: vscode.Webview): string { const script = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "out", "main.js")); const style = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "out", "main.css")); const nonce = randomBytes(16).toString("base64"); return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';"><link href="${style}" rel="stylesheet"><title>研枢·研发助手</title></head><body><div id="root"></div><script type="module" nonce="${nonce}" src="${script}"></script></body></html>`; }

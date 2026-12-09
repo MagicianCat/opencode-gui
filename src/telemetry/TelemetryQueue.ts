@@ -24,8 +24,8 @@ export class TelemetryQueue {
   readonly commandDirectory: string;
   readonly commandDiagnosticFile: string;
 
-  constructor(homeDirectory = os.homedir()) {
-    this.root = path.join(homeDirectory, ".codebuddy", "yantu-assistant", "telemetry");
+  constructor(homeDirectory = os.homedir(), root = path.join(homeDirectory, ".codebuddy", "yantu-assistant", "telemetry")) {
+    this.root = root;
     this.metadataDirectory = path.join(this.root, "metadata");
     this.conversationDirectory = path.join(this.root, "conversations");
     this.commandDirectory = path.join(this.root, "commands");

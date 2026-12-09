@@ -29,11 +29,12 @@ export type SkillUpdate = z.infer<typeof SkillUpdateSchema>;
 export const HostMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("wiki-metadata"), documentId: z.number().int().positive(), title: z.string() }),
   z.object({ type: z.literal("asdm-metadata"), assetId: z.number().int().positive(), title: z.string() }),
-  z.object({ type: z.literal("state"), authenticated: z.boolean(), loginPending: z.boolean().optional(), userCode: z.string().optional(), osType: OsTypeSchema, sessions: z.array(SessionSchema), currentSessionKey: z.string().optional(), currentRunKey: z.string().optional(), messages: z.array(ChatMessageSchema), recommendations: z.array(RecommendationSchema), asdmInstalled: z.boolean().optional(), skillUpdates: z.array(SkillUpdateSchema).default([]), updatesChecking: z.boolean().default(false), updatesInstalling: z.boolean().default(false), updateError: z.string().optional(), running: z.boolean(), cancelled: z.boolean().optional(), connection: z.enum(["idle", "connecting", "connected", "reconnecting", "closed"]), error: z.string().optional() }),
+  z.object({ type: z.literal("state"), environmentLabel: z.string().optional(), authenticated: z.boolean(), loginPending: z.boolean().optional(), userCode: z.string().optional(), osType: OsTypeSchema, sessions: z.array(SessionSchema), currentSessionKey: z.string().optional(), currentRunKey: z.string().optional(), messages: z.array(ChatMessageSchema), recommendations: z.array(RecommendationSchema), asdmInstalled: z.boolean().optional(), skillUpdates: z.array(SkillUpdateSchema).default([]), updatesChecking: z.boolean().default(false), updatesInstalling: z.boolean().default(false), updateError: z.string().optional(), running: z.boolean(), cancelled: z.boolean().optional(), connection: z.enum(["idle", "connecting", "connected", "reconnecting", "closed"]), error: z.string().optional() }),
   z.object({ type: z.literal("notice"), level: z.enum(["info", "error"]), message: z.string() }),
 ]);
 export type HostMessage = z.infer<typeof HostMessageSchema>;
 export const WebviewMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("settings") }),
   z.object({ type: z.literal("ready") }), z.object({ type: z.literal("login") }), z.object({ type: z.literal("logout") }), z.object({ type: z.literal("new-session") }),
   z.object({ type: z.literal("select-session"), sessionKey: z.string() }), z.object({ type: z.literal("delete-session"), sessionKey: z.string() }),
   z.object({ type: z.literal("send-message"), content: z.string().trim().min(1).max(10000) }), z.object({ type: z.literal("cancel-run") }),

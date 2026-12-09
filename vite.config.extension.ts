@@ -8,6 +8,7 @@ const buildConfig = JSON.parse(readFileSync(resolve(__dirname, 'config', 'enviro
 
 export default defineConfig({
   define: {
+    __YANTU_SERVER_BUILD__: JSON.stringify(profile === "server"),
     __YANTU_API_BASE_URL__: JSON.stringify(buildConfig.apiBaseUrl),
     __YANTU_WEB_BASE_URL__: JSON.stringify(buildConfig.webBaseUrl),
   },

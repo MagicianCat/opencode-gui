@@ -12,6 +12,7 @@ const DeviceSchema = z.object({ deviceCode: z.string(), userCode: z.string(), ve
 const RunSchema = z.object({ runKey: z.string(), status: z.string().optional(), platform: z.string().optional(), osType: z.string().optional() }).passthrough();
 
 export interface PlatformClientOptions {
+  tokenKey?: string;
   apiBaseUrl: () => string;
   secrets: Pick<vscode.SecretStorage, "get" | "store" | "delete">;
 }
@@ -29,12 +30,13 @@ export class HttpError extends Error {
 
 export class PlatformClient {
   private accessToken?: string;
+  private get tokenKey(): string { return this.options.tokenKey ?? TOKEN_KEY; }
   constructor(private readonly options: PlatformClientOptions) {}
 
   async restore(): Promise<boolean> {
     this.baseUrl();
     if (this.accessToken) return true;
-    const refreshToken = await this.options.secrets.get(TOKEN_KEY);
+    const refreshToken = await this.options.secrets.get(this.tokenKey);
     if (!refreshToken) return false;
     try { await this.refresh(refreshToken); return true; } catch { await this.logout(); return false; }
   }
@@ -52,7 +54,7 @@ export class PlatformClient {
         const deadline = Date.now() + device.expiresIn * 1000;
         while (Date.now() < deadline) {
           if (controller.signal.aborted) throw abortError();
-          const response = await fetch(this.url("/auth/ide/token"), { ...this.jsonInit("POST", { deviceCode: device.deviceCode, codeVerifier: verifier }), signal: controller.signal });
+          const response = await this.fetchPlatform(this.url("/auth/ide/token"), { ...this.jsonInit("POST", { deviceCode: device.deviceCode, codeVerifier: verifier }), signal: controller.signal });
           if (response.status === 202 || response.status === 428) { await delay(device.pollInterval * 1000, controller.signal); continue; }
           if (!response.ok) throw await toHttpError(response);
           await this.acceptTokens(TokenSchema.parse(await response.json()));
@@ -65,12 +67,12 @@ export class PlatformClient {
 
   async logout(): Promise<void> {
     this.baseUrl();
-    const refreshToken = await this.options.secrets.get(TOKEN_KEY);
+    const refreshToken = await this.options.secrets.get(this.tokenKey);
     if (refreshToken) {
       try { await this.requestRaw("/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken }) }); } catch { /* local logout still succeeds */ }
     }
     this.accessToken = undefined;
-    await this.options.secrets.delete(TOKEN_KEY);
+    await this.options.secrets.delete(this.tokenKey);
   }
 
   async sessions(): Promise<Session[]> {
@@ -180,7 +182,7 @@ export class PlatformClient {
   }
   async refreshAuthorizationHeader(): Promise<Record<string, string>> {
     this.baseUrl();
-    const refreshToken = await this.options.secrets.get(TOKEN_KEY);
+    const refreshToken = await this.options.secrets.get(this.tokenKey);
     if (!refreshToken) throw new HttpError(401, "登录已失效");
     await this.refresh(refreshToken);
     return this.authorizationHeader();
@@ -194,12 +196,12 @@ export class PlatformClient {
   }
   private async authorizedFetch(path: string, init: RequestInit, binary = false): Promise<Response> {
     if (!this.accessToken && !(await this.restore())) throw new HttpError(401, "未登录");
-    let response = await fetch(this.url(path), this.withAuth(init));
+    let response = await this.fetchPlatform(this.url(path), this.withAuth(init));
     if (response.status === 401) {
-      const token = await this.options.secrets.get(TOKEN_KEY);
+      const token = await this.options.secrets.get(this.tokenKey);
       if (!token) throw await toHttpError(response);
       await this.refresh(token);
-      response = await fetch(this.url(path), this.withAuth(init));
+      response = await this.fetchPlatform(this.url(path), this.withAuth(init));
     }
     if (!response.ok) throw await toHttpError(response);
     if (binary) return response;
@@ -212,13 +214,31 @@ export class PlatformClient {
   private async acceptTokens(tokens: z.infer<typeof TokenSchema>, fallback?: string): Promise<void> {
     this.accessToken = tokens.accessToken;
     const refreshToken = tokens.refreshToken ?? fallback;
-    if (refreshToken) await this.options.secrets.store(TOKEN_KEY, refreshToken);
+    if (refreshToken) await this.options.secrets.store(this.tokenKey, refreshToken);
   }
   private async requestRaw(path: string, init: RequestInit): Promise<unknown> {
-    const response = await fetch(this.url(path), { ...this.jsonInit(init.method ?? "GET"), ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
+    const response = await this.fetchPlatform(this.url(path), { ...this.jsonInit(init.method ?? "GET"), ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
     if (!response.ok) throw await toHttpError(response);
     return response.status === 204 ? undefined : response.json();
   }
+  private async fetchPlatform(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      if (init.signal?.aborted && init.signal.reason?.name !== "TimeoutError") throw error;
+      const cause = asRecord(asRecord(error).cause);
+      const code = typeof cause.code === "string" ? cause.code
+        : (error instanceof Error ? error.name : "UNKNOWN");
+      const hint = code === "ENOTFOUND" || code === "EAI_AGAIN" ? "域名解析失败"
+        : /CERT|ISSUER|SELF_SIGNED/.test(code) ? "证书校验失败"
+        : /TIMEOUT|TIMEDOUT/i.test(code) ? "连接超时"
+        : code === "ECONNREFUSED" ? "连接被拒绝"
+        : code === "ECONNRESET" ? "连接被重置" : "网络请求失败";
+      const target = new URL(url);
+      throw Object.assign(new Error(`${hint}（${code}）：${target.origin}${target.pathname}`), { cause: error });
+    }
+  }
+
   private withAuth(init: RequestInit): RequestInit { return { ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}), Authorization: `Bearer ${this.accessToken}` } }; }
   private jsonInit(method: string, body?: unknown): RequestInit { return { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }; }
   private baseUrl(): URL { return validateServiceBaseUrl(this.options.apiBaseUrl()); }

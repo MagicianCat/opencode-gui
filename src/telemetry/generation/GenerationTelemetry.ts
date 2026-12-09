@@ -18,12 +18,12 @@ const LOG_FINAL_SETTLE_MS = 30_000;
 export class GenerationTelemetry implements vscode.Disposable {
   private timer?: NodeJS.Timeout;
   private running = false;
-  private readonly store = new GenerationStateStore();
 
   constructor(
     private readonly client: PlatformClient,
     private readonly logger: Pick<Console, "error"> = console,
     private readonly partialTimeoutMs: number = PARTIAL_TIMEOUT_MS,
+    private readonly store = new GenerationStateStore(),
   ) {}
 
   start(): void { void this.flush(); this.timer = setInterval(() => void this.flush(), 5000); }

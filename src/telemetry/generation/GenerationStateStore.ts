@@ -10,8 +10,8 @@ import type { GenerationState } from "./GenerationState";
 export class GenerationStateStore {
   readonly directory: string;
 
-  constructor(homeDirectory = os.homedir()) {
-    this.directory = path.join(homeDirectory, ".codebuddy", "yantu-assistant", "telemetry", "generations");
+  constructor(homeDirectory = os.homedir(), root = path.join(homeDirectory, ".codebuddy", "yantu-assistant", "telemetry")) {
+    this.directory = path.join(root, "generations");
   }
 
   private fileFor(generationId: string): string {

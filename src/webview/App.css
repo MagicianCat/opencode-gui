@@ -1709,3 +1709,5 @@ button:hover { background: var(--button-secondary-hover-background); } button:di
 .resource-group-toggle { width:100%; margin-top:18px; padding:7px 0; font-size:13px; }
 
 .cancelled-status { padding: 6px 12px; color: var(--description-foreground); font-size: 12px; }
+
+.topbar .environment-settings { width: auto; padding-inline: 6px; font-size: 12px; white-space: nowrap; }

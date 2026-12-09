@@ -59,6 +59,7 @@ export interface LogMonitorOptions {
   structuredScanner?: CodeBuddyStructuredSessionScanner;
   structuredPollIntervalMs?: number;
   structuredEnabled?: boolean;
+  notBeforeMs?: number;
   now?: () => Date;
 }
 
@@ -93,12 +94,14 @@ export class CodeBuddyLogSkillMonitor implements vscode.Disposable {
   private timer?: NodeJS.Timeout;
   private running = false;
   private initialized = false;
+  private readonly notBeforeMs: number;
   private lastStructuredPollAt = 0;
 
   constructor(
     private readonly logger: Pick<Console, "info" | "error"> = console,
     options: LogMonitorOptions = {},
   ) {
+    this.notBeforeMs = options.notBeforeMs ?? 0;
     this.home = options.homeDirectory ?? os.homedir();
     const appData = options.appDataDirectory ?? process.env.APPDATA ?? path.join(this.home, "AppData", "Roaming");
     this.roots = options.logRoots ?? ["Tkcoding", "CodeBuddy", "codebuddy"].map(name => path.join(appData, name, "logs"));
@@ -106,9 +109,11 @@ export class CodeBuddyLogSkillMonitor implements vscode.Disposable {
     this.queue = options.queue ?? new TelemetryQueue(this.home);
     this.generationStore = options.generationStore ?? new GenerationStateStore(this.home);
     this.structuredScanner = options.structuredScanner ?? new CodeBuddyStructuredSessionScanner({
-      homeDirectory: this.home, localAppDataDirectory: options.localAppDataDirectory, now: options.now });
+      homeDirectory: this.home, localAppDataDirectory: options.localAppDataDirectory, now: options.now,
+      telemetryRoot: this.queue.root, notBeforeMs: options.notBeforeMs });
     this.commandScanner = new CodeBuddyStructuredSessionScanner({ homeDirectory: this.home,
       localAppDataDirectory: options.localAppDataDirectory, now: options.now,
+      telemetryRoot: this.queue.root, notBeforeMs: options.notBeforeMs,
       cursorName: "structured-command-req-cursor.json" });
     this.structuredPollIntervalMs = options.structuredPollIntervalMs ?? 5_000;
     this.structuredEnabled = options.structuredEnabled ?? true;
@@ -120,7 +125,7 @@ export class CodeBuddyLogSkillMonitor implements vscode.Disposable {
       ? [options.changesRoot]
       : ["Tkcoding", "CodeBuddy", "codebuddy"].map(name => path.join(appData, name, "User", "globalStorage", "tencent-cloud.coding-copilot", "file-changes"));
     this.now = options.now ?? (() => new Date());
-    const telemetryRoot = path.join(this.home, ".codebuddy", "yantu-assistant", "telemetry");
+    const telemetryRoot = this.queue.root;
     this.stateFile = path.join(telemetryRoot, "codebuddy-log-monitor-state.json");
     this.diagnosticFile = path.join(telemetryRoot, "diagnostics", "codebuddy-log-monitor.jsonl");
   }
@@ -229,6 +234,7 @@ export class CodeBuddyLogSkillMonitor implements vscode.Disposable {
     match = line.match(/\[AgentReporter\] onAgentStart:\s*userInput=(.*?)\s+agent=\S+\s+mode=\S+\s+conversationId=(\S+)(?:\s+requestId=(\S+))?/);
     if (match) {
       const startedAt = this.logTimestamp(line);
+      if (Date.parse(startedAt) < this.notBeforeMs) return;
       context.conversationId = match[2];
       const requestId = match[3] || createHash("sha256").update(`${match[2]}\n${startedAt}`).digest("hex");
       context.currentTurn = {
