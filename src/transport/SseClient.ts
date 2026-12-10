@@ -1,3 +1,6 @@
+import { platformFetch } from "./PlatformFetch";
+
+
 /**
  * A resilient SSE client with:
  * - Full SSE parsing (data, event, id, retry, multiline data)
@@ -142,7 +145,7 @@ export class SseClient {
     });
 
     try {
-      const response = await fetch(this.url, {
+      const response = await platformFetch(this.url, {
         headers,
         signal: this.abortController.signal,
       });

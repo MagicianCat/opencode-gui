@@ -3,6 +3,7 @@ import type * as vscode from "vscode";
 import { z } from "zod/v4";
 import { archiveResources, type ChatMessage, type OsType, type Session } from "../shared/messages";
 import { validateServiceBaseUrl } from "./ServiceUrl";
+import { platformFetch } from "../transport/PlatformFetch";
 import type { SkillUsageMetadata } from "../telemetry/TelemetryQueue";
 import type { CommandUsageMetadata } from "../telemetry/TelemetryQueue";
 
@@ -223,14 +224,16 @@ export class PlatformClient {
   }
   private async fetchPlatform(url: string, init: RequestInit): Promise<Response> {
     try {
-      return await fetch(url, init);
+      return await platformFetch(url, init);
     } catch (error) {
       if (init.signal?.aborted && init.signal.reason?.name !== "TimeoutError") throw error;
-      const cause = asRecord(asRecord(error).cause);
-      const code = typeof cause.code === "string" ? cause.code
+      const outer = asRecord(error);
+      const cause = asRecord(outer.cause);
+      const transportCode = cause.code ?? outer.code;
+      const code = typeof transportCode === "string" ? transportCode
         : (error instanceof Error ? error.name : "UNKNOWN");
       const hint = code === "ENOTFOUND" || code === "EAI_AGAIN" ? "域名解析失败"
-        : /CERT|ISSUER|SELF_SIGNED/.test(code) ? "证书校验失败"
+        : /CERT|ISSUER|SELF_SIGNED|UNABLE_TO_VERIFY_LEAF_SIGNATURE/.test(code) ? "证书校验失败"
         : /TIMEOUT|TIMEDOUT/i.test(code) ? "连接超时"
         : code === "ECONNREFUSED" ? "连接被拒绝"
         : code === "ECONNRESET" ? "连接被重置" : "网络请求失败";
